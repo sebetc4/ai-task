@@ -17,6 +17,7 @@ cover.png model=flux-3-image-klein seed=1390849818 time=19.6s swap
 |---|---|
 | [`ai-task image generate`](docs/commands.md#image-generate) | Makes an image from a prompt, or the same image again from its recipe |
 | [`ai-task text generate`](docs/commands.md#text-generate) | Has a language model answer an instruction on a text, and on an image when there is one, for one text or a file of them |
+| [`ai-task run`](docs/commands.md#run) | Leads an agent's client, such as Claude Code, on a local model for a whole session, the gateway's key never shown to it |
 | [`ai-task text embed`](docs/commands.md#text-embed) | Turns a file of texts into the vectors a search compares |
 | [`ai-task models`](docs/commands.md#models) | Lists the models the gateway serves, with what each can do |
 | [`ai-task gateway stop`](docs/commands.md#gateway-stop) | Stops the gateway, unless a model is at work |

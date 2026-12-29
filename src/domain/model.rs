@@ -16,6 +16,11 @@ pub struct Model {
 }
 
 impl Model {
+    /// A peer's model takes no place on this machine.
+    pub fn runs_here(&self) -> bool {
+        self.status.is_some()
+    }
+
     pub fn unloaded(&self) -> bool {
         self.status.as_deref() == Some("unloaded")
     }
@@ -243,6 +248,7 @@ mod tests {
             };
 
             assert_eq!(model.unloaded(), unloaded, "{status:?}");
+            assert_eq!(model.runs_here(), status.is_some(), "{status:?}");
         }
     }
 

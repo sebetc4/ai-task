@@ -6,10 +6,11 @@ use std::time::Duration;
 /// comes first.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(540);
 
-pub const TASKS: [&str; 3] = [
+pub const TASKS: [&str; 4] = [
     crate::domain::image::TASK,
     crate::domain::embedding::TASK,
     crate::domain::text::TASK,
+    crate::domain::session::TASK,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

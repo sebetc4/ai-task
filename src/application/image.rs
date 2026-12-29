@@ -1,9 +1,9 @@
 use anyhow::{Result, bail};
 
-use crate::application::Reached;
-use crate::domain::gateway::Running;
+use crate::application::{Place, Reached};
+use crate::domain::gateway::{Running, would_load};
 use crate::domain::image::{
-    CAPABILITY, Made, Request, TASK, check_made, command_line_of, server_build, would_load,
+    CAPABILITY, Made, Request, TASK, check_made, command_line_of, server_build,
 };
 use crate::domain::model::{Model, choose, still_served};
 
@@ -33,6 +33,7 @@ pub enum Pick<'a> {
 
 pub fn generate<G: ImageGateway>(
     gateway: &G,
+    place: &impl Place,
     pick: Pick<'_>,
     request: &Request,
     reached: &mut Reached,
@@ -41,10 +42,13 @@ pub fn generate<G: ImageGateway>(
     let model = match pick {
         Pick::Setting(setting) => choose(TASK, &[CAPABILITY], setting, &models)?,
         Pick::Recipe(model) => still_served(model, &models)?,
-    }
-    .id
-    .clone();
+    };
+    let runs_here = model.runs_here();
+    let model = model.id.clone();
     reached.model = Some(model.clone());
+    let _held = place.share(&model, || {
+        Ok(runs_here && would_load(&gateway.running()?, &model))
+    })?;
     let before = gateway.running()?;
     let swap = would_load(&before, &model);
     reached.swap = Some(swap);
@@ -82,6 +86,7 @@ mod tests {
     use anyhow::anyhow;
 
     use super::*;
+    use crate::application::tests::Free;
     use crate::domain::image::Size;
 
     const PROMPT: &str = "A red apple on a white plate, studio photograph";
@@ -178,7 +183,7 @@ mod tests {
 
     fn picked(fake: &Fake, pick: Pick<'_>) -> (Result<Generated<&'static str>>, Reached) {
         let mut reached = Reached::default();
-        let result = generate(fake, pick, &request(), &mut reached);
+        let result = generate(fake, &Free, pick, &request(), &mut reached);
         (result, reached)
     }
 

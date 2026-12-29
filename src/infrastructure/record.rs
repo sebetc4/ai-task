@@ -22,6 +22,20 @@ pub struct Entry {
     pub time: Duration,
     pub swap: Option<bool>,
     pub status: u8,
+    #[serde(flatten)]
+    pub session: Option<Session>,
+}
+
+/// What the line of a session holds beside every task's.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Session {
+    pub label: Option<String>,
+    pub requests: u64,
+    pub cached: u64,
+    pub uncounted: u64,
+    pub loads: u64,
+    #[serde(serialize_with = "seconds_to_the_millisecond")]
+    pub waited: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -94,6 +108,7 @@ mod tests {
             time: Duration::from_millis(19_240),
             swap: Some(true),
             status: 0,
+            session: None,
         }
     }
 
@@ -163,6 +178,40 @@ mod tests {
         assert_eq!(lines[1]["swap"], Value::Null);
         assert_eq!(lines[1]["status"], 1);
         assert_eq!(lines[1]["seconds"], 0.018);
+    }
+
+    #[test]
+    fn a_sessions_line_holds_its_account_beside_the_fields_of_every_task() {
+        let state = tempfile::tempdir().unwrap();
+        let session = Session {
+            label: Some("thermostat".to_owned()),
+            requests: 76,
+            cached: 9_000,
+            uncounted: 1,
+            loads: 2,
+            waited: Duration::from_millis(1_250),
+        };
+        let entry = Entry {
+            output: None,
+            session: Some(session),
+            ..done()
+        };
+
+        append(state.path(), &entry).unwrap();
+
+        let line = &lines(state.path())[0];
+        assert_eq!(line["output"], Value::Null);
+        assert_eq!(line["seconds"], 19.24);
+        for (field, value) in [
+            ("label", json!("thermostat")),
+            ("requests", json!(76)),
+            ("cached", json!(9_000)),
+            ("uncounted", json!(1)),
+            ("loads", json!(2)),
+            ("waited", json!(1.25)),
+        ] {
+            assert_eq!(line[field], value, "{field}");
+        }
     }
 
     #[test]

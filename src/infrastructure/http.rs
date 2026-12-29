@@ -33,14 +33,8 @@ pub fn exchange(
 ) -> Result<Option<Answer>> {
     let Connection { stream, key } = connection;
     let method = method(json);
-    let host = stream
-        .peer_addr()
-        .context("cannot read the gateway's address from its connection")?;
-    let mut timed = DeadlineStream {
-        stream: &stream,
-        deadline,
-        expired: false,
-    };
+    let host = address_of(&stream)?;
+    let mut timed = DeadlineStream::new(&stream, deadline);
     let sent = write_request(&mut timed, host, key.secret(), path, json);
     drop(key);
     if let Err(err) = sent {
@@ -66,13 +60,51 @@ pub fn exchange(
     }
 }
 
-struct DeadlineStream<'a> {
+fn address_of(stream: &TcpStream) -> Result<SocketAddr> {
+    stream
+        .peer_addr()
+        .context("cannot read the gateway's address from its connection")
+}
+
+/// A request whose answer is the caller's to read, as it comes, `read_head` first.
+#[derive(Debug)]
+pub struct Sent {
+    pub stream: TcpStream,
+    /// A gateway may answer, and close, before it reads a large body: the answer, when there is one,
+    /// says more than this.
+    pub cut_short: Option<anyhow::Error>,
+}
+
+pub fn send(connection: Connection, path: &str, json: &[u8], deadline: Deadline) -> Result<Sent> {
+    let Connection { stream, key } = connection;
+    let host = address_of(&stream)?;
+    let mut timed = DeadlineStream::new(&stream, deadline);
+    let sent = write_request(&mut timed, host, key.secret(), path, Some(json))
+        .with_context(|| format!("cannot send POST {path} to the gateway"));
+    let cut_short = match sent {
+        // The gateway read nothing in time: it has no answer to give.
+        Err(cause) if timed.expired => return Err(cause),
+        sent => sent.err(),
+    };
+    stream.set_read_timeout(None)?;
+    Ok(Sent { stream, cut_short })
+}
+
+pub struct DeadlineStream<'a> {
     stream: &'a TcpStream,
     deadline: Deadline,
     expired: bool,
 }
 
-impl DeadlineStream<'_> {
+impl<'a> DeadlineStream<'a> {
+    pub fn new(stream: &'a TcpStream, deadline: Deadline) -> DeadlineStream<'a> {
+        DeadlineStream {
+            stream,
+            deadline,
+            expired: false,
+        }
+    }
+
     fn left(&mut self) -> io::Result<Duration> {
         let left = self.deadline.left();
         if left.is_zero() {
@@ -145,7 +177,9 @@ fn write_request(
     out.write_all(json.unwrap_or_default())
 }
 
-fn read_answer(input: &mut impl Read, limit: usize) -> Result<Answer> {
+/// The bytes before the first blank line, then those already read after it. `whose` names them in an
+/// error.
+pub fn split_head(input: &mut impl Read, whose: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut received = Vec::new();
     let mut buffer = [0; 8192];
     let end = loop {
@@ -153,23 +187,35 @@ fn read_answer(input: &mut impl Read, limit: usize) -> Result<Answer> {
             break end;
         }
         if received.len() > HEAD_LIMIT + 3 {
-            bail!("the gateway's answer has a head longer than {HEAD_LIMIT} bytes");
+            bail!("{whose} has a head longer than {HEAD_LIMIT} bytes");
         }
         let read = input.read(&mut buffer)?;
         if read == 0 {
-            bail!("the gateway closed the connection before its answer's head ended");
+            bail!("{whose} ended before its head did, the connection closed");
         }
         received.extend_from_slice(&buffer[..read]);
     };
     if end > HEAD_LIMIT {
-        bail!("the gateway's answer has a head longer than {HEAD_LIMIT} bytes");
+        bail!("{whose} has a head longer than {HEAD_LIMIT} bytes");
     }
+    let after = received.split_off(end + 4);
+    received.truncate(end);
+    Ok((received, after))
+}
+
+pub fn read_head(input: &mut impl Read) -> Result<(Head, Vec<u8>)> {
+    let (head, after) = split_head(input, "the gateway's answer")?;
+    Ok((parse_head(&head)?, after))
+}
+
+fn read_answer(input: &mut impl Read, limit: usize) -> Result<Answer> {
+    let (head, mut body) = read_head(input)?;
     let Head {
         status,
         length,
         retry_after,
-    } = parse_head(&received[..end])?;
-    let mut body = received.split_off(end + 4);
+        ..
+    } = head;
     match length {
         Some(length) => {
             if length > limit {
@@ -202,10 +248,12 @@ fn read_answer(input: &mut impl Read, limit: usize) -> Result<Answer> {
     })
 }
 
-struct Head {
-    status: u16,
-    length: Option<usize>,
-    retry_after: Option<Duration>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub status: u16,
+    pub length: Option<usize>,
+    pub retry_after: Option<Duration>,
+    pub content_type: Option<String>,
 }
 
 fn parse_head(head: &[u8]) -> Result<Head> {
@@ -222,6 +270,7 @@ fn parse_head(head: &[u8]) -> Result<Head> {
     .with_context(|| format!("the gateway's answer starts with no HTTP status: {status_line:?}"))?;
     let mut length = None;
     let mut retry_after = None;
+    let mut content_type = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             bail!("the gateway's answer has a header line that is none: {line:?}");
@@ -233,6 +282,8 @@ fn parse_head(head: &[u8]) -> Result<Head> {
             })?);
         } else if name.eq_ignore_ascii_case("retry-after") {
             retry_after = value.parse().ok().map(Duration::from_secs);
+        } else if name.eq_ignore_ascii_case("content-type") {
+            content_type = Some(value.to_owned());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             bail!(
                 "the gateway's answer comes in a transfer encoding, {value:?}, which an answer \
@@ -244,6 +295,7 @@ fn parse_head(head: &[u8]) -> Result<Head> {
         status,
         length,
         retry_after,
+        content_type,
     })
 }
 
@@ -290,6 +342,48 @@ mod tests {
             assert_eq!(answer.status, status);
             assert_eq!(answer.body, body_of(raw));
         }
+    }
+
+    #[test]
+    fn a_request_the_gateway_does_not_take_in_time_is_an_error_and_no_answer_is_waited_for() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "sk-0123456789abcdef").unwrap();
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let connection = Connection {
+            stream: TcpStream::connect(gateway.local_addr().unwrap()).unwrap(),
+            key: crate::infrastructure::key_file::read(file.path()).unwrap(),
+        };
+
+        let sent = send(
+            connection,
+            "/v1/messages",
+            b"{}",
+            Deadline::starting_now(Duration::ZERO),
+        );
+
+        assert!(format!("{:#}", sent.unwrap_err()).contains("/v1/messages"));
+    }
+
+    #[test]
+    fn a_head_read_alone_gives_its_type_and_leaves_what_follows_it() {
+        let raw =
+            b"HTTP/1.0 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\n\r\ndata: 1";
+
+        let (head, after) = read_head(&mut &raw[..]).unwrap();
+
+        assert_eq!(
+            head,
+            Head {
+                status: 200,
+                length: None,
+                retry_after: None,
+                content_type: Some("text/event-stream; charset=utf-8".to_owned()),
+            }
+        );
+        assert_eq!(after, b"data: 1");
     }
 
     const BUSY: &[u8] =

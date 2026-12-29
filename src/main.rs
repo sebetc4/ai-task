@@ -1,10 +1,15 @@
 use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
-use std::time::{Instant, SystemTime};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use ai_task::application::Reached;
 use ai_task::application::embedding::embed;
@@ -13,14 +18,20 @@ use ai_task::application::text::Writer;
 use ai_task::domain::config::Config;
 use ai_task::domain::embedding;
 use ai_task::domain::image::{self, Request};
-use ai_task::domain::model::Tokens;
+use ai_task::domain::model::{Tokens, choose};
+use ai_task::domain::session;
 use ai_task::domain::text::{self, Image, OneRequestFailed, Prompt};
+use ai_task::infrastructure::deadline::Deadline;
 use ai_task::infrastructure::files::{Allowed, Output, read_input, refuse_inputs_as_outputs};
 use ai_task::infrastructure::gateway::{Gateway, REST_WAIT};
+use ai_task::infrastructure::place::{Holder, SessionPlace, Share};
 use ai_task::infrastructure::record;
+use ai_task::infrastructure::relay::{Relay, random_hexadecimal};
 use ai_task::infrastructure::text_files::{self, Request as TextRequest};
-use ai_task::infrastructure::{base64, config_file, embedding_files, recipe, sd_server, state};
-use ai_task::presentation::{self, Done, Embed, Generate, GenerateText, Parsed};
+use ai_task::infrastructure::{
+    base64, config_file, embedding_files, recipe, sd_server, signals, state,
+};
+use ai_task::presentation::{self, Done, Embed, Generate, GenerateText, Parsed, Run};
 
 const RECIPE_LIMIT: u64 = 1 << 20;
 
@@ -49,6 +60,7 @@ fn main() -> ExitCode {
             &mut out,
             &mut err,
         ),
+        Parsed::Run(command) => lead_session(&command, &mut err),
         Parsed::Models(list) => presentation::finish(list_models(list.json), &mut out, &mut err),
         Parsed::StopGateway => presentation::finish(stop_gateway(), &mut out, &mut err),
     };
@@ -78,6 +90,7 @@ struct Attempt {
     at: SystemTime,
     start: Instant,
     reached: Reached,
+    session: Option<record::Session>,
 }
 
 impl Attempt {
@@ -86,6 +99,7 @@ impl Attempt {
             at: SystemTime::now(),
             start: Instant::now(),
             reached: Reached::default(),
+            session: None,
         }
     }
 
@@ -110,6 +124,7 @@ impl Attempt {
             time: self.start.elapsed(),
             swap: self.reached.swap,
             status,
+            session: self.session,
         };
         if let Err(cause) = state::dir(var).and_then(|dir| record::append(&dir, &entry)) {
             // stderr is the last place to report anything.
@@ -123,6 +138,20 @@ fn absolute(path: &Path) -> String {
         .unwrap_or_else(|_| path.to_owned())
         .display()
         .to_string()
+}
+
+const SESSION_NUMBER: &str = "AI_TASK_SESSION";
+
+fn session_it_is_in() -> Option<String> {
+    var(SESSION_NUMBER)?.into_string().ok()
+}
+
+fn share(gateway: &Gateway) -> Share {
+    Share {
+        dir: state::dir(var),
+        inside: session_it_is_in(),
+        deadline: gateway.deadline(),
+    }
 }
 
 fn configuration() -> Result<(Config, PathBuf)> {
@@ -184,7 +213,7 @@ fn make_image(command: &Generate, start: Instant, reached: &mut Reached) -> Resu
         ),
     };
     let gateway = Gateway::locate_or_start(&config, || state::dir(var))?;
-    let generated = generate(&gateway, pick, &request, reached)?;
+    let generated = generate(&gateway, &share(&gateway), pick, &request, reached)?;
     let answer = &generated.answer;
     image_out.write_with(|file| base64::decode(answer.png_base64.as_bytes(), file))?;
     let recipe = recipe::to_json(&generated.model, generated.build.as_deref(), &answer.info)?;
@@ -467,7 +496,7 @@ impl<'a> TextRun<'a> {
                 none.insert((gateway, writer))
             }
         };
-        let written = writer.write(gateway, &prompt, reached)?;
+        let written = writer.write(gateway, &share(gateway), &prompt, reached)?;
         output.write(&text_files::document(&written)?)?;
         Ok(Done {
             path: request.out.clone(),
@@ -482,4 +511,152 @@ impl<'a> TextRun<'a> {
 fn read_text(path: &Path, allowed: &Allowed, limit: u64) -> Result<String> {
     String::from_utf8(read_input(path, allowed, limit)?)
         .with_context(|| format!("the input {} is no UTF-8 text", path.display()))
+}
+
+fn lead_session(command: &Run, err: &mut impl Write) -> u8 {
+    let mut attempt = Attempt::start();
+    let status = match lead(command, &mut attempt) {
+        Ok(Ended { status, line }) => {
+            // stderr is the last place to report anything.
+            let _ = writeln!(err, "{line}");
+            status
+        }
+        Err(cause) => presentation::fail(&cause, err),
+    };
+    attempt.record(session::TASK, &[], None, status, err);
+    status
+}
+
+struct Ended {
+    status: u8,
+    line: String,
+}
+
+fn lead(command: &Run, attempt: &mut Attempt) -> Result<Ended> {
+    let (config, _) = configuration()?;
+    // The threads that serve the client read it until the process ends.
+    let config: &'static Config = Box::leak(Box::new(config));
+    let state = state::dir(var)?;
+    let holder = Holder {
+        number: random_hexadecimal::<8>()?,
+        model: None,
+        label: command.label.clone(),
+    };
+    let number = holder.number.clone();
+    let deadline = Deadline::starting_now(config.timeout);
+    let mut place = SessionPlace::take(&state, session_it_is_in().as_deref(), holder, deadline)?;
+    let waited = attempt.start.elapsed();
+    let begun = Instant::now();
+    let gateway = Gateway::locate_or_start(config, || Ok(state))?;
+    let models = gateway.models()?;
+    let setting = command
+        .model
+        .as_deref()
+        .or(config.models.get(session::TASK).map(String::as_str));
+    let model = choose(session::TASK, &[session::CAPABILITY], setting, &models)?;
+    attempt.reached.model = Some(model.id.clone());
+    place.names_model(&model.id)?;
+    let relay = Arc::new(Relay::new(gateway, model)?);
+    let url = format!("http://{}", Arc::clone(&relay).listen()?);
+    let mut client = client_of(command);
+    client
+        .env(SESSION_NUMBER, number)
+        .envs(session::variables(model, &url, relay.token()));
+    for name in session::TAKEN_AWAY {
+        client.env_remove(name);
+    }
+    let status = status_of(client)?;
+    let account = relay.final_account();
+    attempt.reached.tokens = Some(account.tokens);
+    attempt.reached.swap = Some(account.loads > 0);
+    attempt.session = Some(record::Session {
+        label: command.label.clone(),
+        requests: account.requests,
+        cached: account.cached,
+        uncounted: account.uncounted,
+        loads: account.loads,
+        waited,
+    });
+    let label = command.label.as_deref();
+    Ok(Ended {
+        status,
+        line: presentation::session_line(&model.id, label, &account, waited, begun.elapsed()),
+    })
+}
+
+/// Ended with ai-task, even killed: another account could bind the port it would go on asking.
+fn client_of(command: &Run) -> Command {
+    let mut client = Command::new("setpriv");
+    client
+        .args(["--pdeathsig", "TERM", "--"])
+        .args(&command.command);
+    client
+}
+
+enum Event {
+    Ended(std::io::Result<ExitStatus>),
+    Told(i32),
+}
+
+/// Left to a client told to end before it is killed.
+const CLIENT_END: Duration = Duration::from_secs(5);
+
+fn ends_within(time: Duration, events: &Receiver<Event>) -> bool {
+    let deadline = Deadline::starting_now(time);
+    loop {
+        match events.recv_timeout(deadline.left()) {
+            Ok(Event::Ended(_)) => return true,
+            Ok(Event::Told(_)) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// By the program, the standard library having no stable means for it.
+fn send_signal(signal: &str, pid: &str) {
+    // One that has ended meanwhile is what is asked.
+    let _ = Command::new("kill")
+        .args([signal, pid])
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Called from the main thread: the client is ended with the thread that started it.
+fn status_of(mut client: Command) -> Result<u8> {
+    let heeded = [SIGINT, SIGQUIT, SIGTERM, SIGHUP].into_iter();
+    let mut signals = Signals::new(heeded.filter(|signal| !signals::ignored(*signal)))
+        .context("cannot listen to the signals of the session")?;
+    let mut client = client
+        .spawn()
+        .context("cannot run `setpriv`, of util-linux, which starts the session's command")?;
+    let pid = client.id().to_string();
+    let (tell, events) = channel();
+    let ended = tell.clone();
+    std::thread::spawn(move || ended.send(Event::Ended(client.wait())));
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            // The other two come from the terminal to the client too, which answers them.
+            if signal == SIGTERM || signal == SIGHUP {
+                let _ = tell.send(Event::Told(signal));
+            }
+        }
+    });
+    let by_signal = |signal: i32| 128 + signal as u8;
+    match events.recv()? {
+        Event::Told(signal) => {
+            send_signal("-TERM", &pid);
+            if !ends_within(CLIENT_END, &events) {
+                send_signal("-KILL", &pid);
+                ends_within(CLIENT_END, &events);
+            }
+            Ok(by_signal(signal))
+        }
+        Event::Ended(status) => {
+            let status = status.context("cannot tell how the session's command ended")?;
+            Ok(match (status.code(), status.signal()) {
+                (Some(code), _) => code as u8,
+                (None, signal) => by_signal(signal.unwrap_or_default()),
+            })
+        }
+    }
 }

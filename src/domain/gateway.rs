@@ -22,6 +22,12 @@ pub struct Running {
     pub proxy: String,
 }
 
+pub fn would_load(running: &[Running], model: &str) -> bool {
+    !running
+        .iter()
+        .any(|run| run.model == model && matches!(run.state.as_str(), "ready" | "starting"))
+}
+
 pub fn loopback_destination(listen: SocketAddr) -> Result<SocketAddr> {
     let ip = match listen.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -38,6 +44,30 @@ pub fn loopback_destination(listen: SocketAddr) -> Result<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(model: &str, state: &str, command_line: &str) -> Running {
+        Running {
+            model: model.to_owned(),
+            state: state.to_owned(),
+            command_line: command_line.to_owned(),
+            proxy: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_request_loads_a_model_unless_it_is_ready_or_starting() {
+        let other = run("qwen3.8-27b", "ready", "");
+        for (running, loads_it) in [
+            (vec![], true),
+            (vec![other.clone()], true),
+            (vec![other.clone(), run("flux", "ready", "")], false),
+            (vec![run("flux", "starting", "")], false),
+            (vec![run("flux", "stopping", "")], true),
+            (vec![run("flux", "shutdown", "")], true),
+        ] {
+            assert_eq!(would_load(&running, "flux"), loads_it, "{running:?}");
+        }
+    }
 
     fn addr(text: &str) -> SocketAddr {
         text.parse().unwrap()

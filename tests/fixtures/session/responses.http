@@ -1,0 +1,115 @@
+HTTP/1.0 200 OK
+Cache-Control: no-cache
+Content-Type: text/event-stream
+
+event: response.created
+data: {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_fc0122dae03449bea93421413a4b29b9", "object": "response", "created_at": 1798559469, "status": "in_progress", "background": false, "error": null, "incomplete_details": null, "instructions": null, "max_output_tokens": null, "model": "qwen4-35b-a3b-basalt", "output": [], "parallel_tool_calls": true, "previous_response_id": null, "reasoning": {"effort": null, "summary": "auto"}, "store": false, "temperature": null, "text": {"format": {"type": "text"}}, "tool_choice": "auto", "tools": [], "top_p": null, "top_logprobs": null, "truncation": "disabled", "usage": null, "user": null, "metadata": {}}}
+
+event: response.in_progress
+data: {"type": "response.in_progress", "sequence_number": 1, "response": {"id": "resp_fc0122dae03449bea93421413a4b29b9", "object": "response", "created_at": 1798559469, "status": "in_progress", "background": false, "error": null, "incomplete_details": null, "instructions": null, "max_output_tokens": null, "model": "qwen4-35b-a3b-basalt", "output": [], "parallel_tool_calls": true, "previous_response_id": null, "reasoning": {"effort": null, "summary": "auto"}, "store": false, "temperature": null, "text": {"format": {"type": "text"}}, "tool_choice": "auto", "tools": [], "top_p": null, "top_logprobs": null, "truncation": "disabled", "usage": null, "user": null, "metadata": {}}}
+
+: keep-alive
+
+: keep-alive
+
+: keep-alive
+
+: keep-alive
+
+: keep-alive
+
+: keep-alive
+
+: keep-alive
+
+: keep-alive
+
+: keep-alive
+
+event: response.output_item.added
+data: {"type": "response.output_item.added", "sequence_number": 2, "output_index": 0, "item": {"id": "msg_3b279b935c2a4a489d3931a8dca28228", "type": "message", "status": "in_progress", "role": "assistant", "content": []}}
+
+event: response.content_part.added
+data: {"type": "response.content_part.added", "sequence_number": 3, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": [], "logprobs": []}}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 4, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "I", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 5, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " summed", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 6, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 7, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "3", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 8, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " +", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 9, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 10, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "7", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 11, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " +", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 12, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 13, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "1", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 14, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "2", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 15, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " and", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 16, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " wrote", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 17, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " `", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 18, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "2", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 19, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "2", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 20, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "`", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 21, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " to", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 22, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " total", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 23, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": ".txt", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 24, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": ".", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 25, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": " Done", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "sequence_number": 26, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "delta": "!", "logprobs": []}
+
+event: response.output_text.done
+data: {"type": "response.output_text.done", "sequence_number": 27, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "text": "I summed 3 + 7 + 12 and wrote `22` to total.txt. Done!", "logprobs": []}
+
+event: response.content_part.done
+data: {"type": "response.content_part.done", "sequence_number": 28, "item_id": "msg_3b279b935c2a4a489d3931a8dca28228", "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": "I summed 3 + 7 + 12 and wrote `22` to total.txt. Done!", "annotations": [], "logprobs": []}}
+
+event: response.output_item.done
+data: {"type": "response.output_item.done", "sequence_number": 29, "output_index": 0, "item": {"id": "msg_3b279b935c2a4a489d3931a8dca28228", "type": "message", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "I summed 3 + 7 + 12 and wrote `22` to total.txt. Done!", "annotations": [], "logprobs": []}]}}
+
+event: response.completed
+data: {"type": "response.completed", "sequence_number": 30, "response": {"id": "resp_fc0122dae03449bea93421413a4b29b9", "object": "response", "created_at": 1798559469, "status": "completed", "background": false, "error": null, "incomplete_details": null, "instructions": null, "max_output_tokens": null, "model": "qwen4-35b-a3b-basalt", "output": [{"id": "msg_3b279b935c2a4a489d3931a8dca28228", "type": "message", "status": "completed", "role": "assistant", "content": [{"type": "output_text", "text": "I summed 3 + 7 + 12 and wrote `22` to total.txt. Done!", "annotations": [], "logprobs": []}]}], "parallel_tool_calls": true, "previous_response_id": null, "reasoning": {"effort": null, "summary": "auto"}, "store": false, "temperature": null, "text": {"format": {"type": "text"}}, "tool_choice": "auto", "tools": [], "top_p": null, "top_logprobs": null, "truncation": "disabled", "usage": {"input_tokens": 9368, "input_tokens_details": {"cached_tokens": 9313}, "output_tokens": 25, "output_tokens_details": {"reasoning_tokens": 1}, "total_tokens": 9393}, "user": null, "metadata": {}, "completed_at": 1798559469}}
+

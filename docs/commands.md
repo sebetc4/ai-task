@@ -47,13 +47,15 @@ JSON line to `$XDG_STATE_HOME/ai-task/delegations.jsonl`, under `~/.local/state`
 | Field | Holds |
 |---|---|
 | `at` | The run's start, in UTC |
-| `task` | `image`, `text` or `embedding` |
+| `task` | `image`, `text`, `embedding` or `session` |
 | `model` | The model chosen |
 | `inputs`, `output` | Absolute paths; `output` is `null` when a [file of requests](#many-requests-in-one-run) is refused whole |
 | `tokens` | `{"prompt": …, "completion": …}`, for a task whose answer counts them |
 | `seconds` | The run's time, to the millisecond |
 | `swap` | Whether the request loaded the model |
 | `status` | The exit status |
+
+[A session](#run) adds its account: `label`, `requests`, `cached`, `uncounted`, `loads` and `waited`, in seconds.
 
 `null` stands for what a run did not reach, or its task does not count. A record that cannot be written is
 a warning on stderr and leaves the run's status as it is.
@@ -74,6 +76,7 @@ allowed = ["~/library"]             # directories allowed beside the working dir
 [models]
 image = "flux"                      # the model of a task, by the task's name
 text = "writer"
+session = "agent"
 embedding = "embedder"
 ```
 
@@ -94,6 +97,7 @@ declares. With neither, it is the one model that declares the task's capability 
 |---|---|
 | `image` | `image_generation` |
 | `text` | `function_calling`, and `vision` when a request holds an image |
+| `session` | `function_calling` |
 | `embedding` | `embeddings` |
 
 [`ai-task models`](#models) lists what each model declares. When none declares what the task needs, or several do, the run is refused with the models to choose from and the setting
@@ -137,10 +141,11 @@ document contradicts, is refused.
 ### What The Gateway Serves
 
 ai-task asks llama-swap for `/v1/models`, `/running`, `/v1/images/generations`, `/v1/chat/completions`,
-`/v1/embeddings` and `/upstream/<model>/tokenize`, all with the one key. Beside its capability, a model needs:
+`/v1/messages`, `/v1/responses`, `/v1/embeddings` and `/upstream/<model>/tokenize`, all with the one key. Beside its capability, a model needs:
 
 - **For an image**: a `cmd`, in `/running`, that names each of the model's files by the path sd-server gives
   in its answer.
+- **For a session**: the routes `/v1/messages`, `/v1/chat/completions` and `/v1/responses`, of which a client uses one.
 - **For a text**: an answer that names the model and says why it ended, `finish_reason`. A `cmd`, in `/running`,
   gives the answer its [identity](#text-generate).
 - **For an embedding**, in `/v1/models`: its window, `context_length`, and under
@@ -366,6 +371,105 @@ The line gives the role, the count of texts, the dimension and the tokens read:
 vectors.json model=embeddinggemma-2 role=document texts=9 dimension=768 tokens=4180 time=15.3s
 ```
 
+## `run`
+
+```
+ai-task run [--model <MODEL>] [--label <TEXT>] -- <COMMAND> [<ARGUMENT>…]
+```
+
+Leads an agent's client on a local model for a whole session: ai-task starts the command, gives it an address and a
+token of its own in place of the gateway's key, and keeps its model until it ends.
+
+```bash
+ai-task run --label thermostat -- claude -p "Draw the circuit that brief.md describes"
+```
+
+| Option | Holds |
+|---|---|
+| `--model <MODEL>` | [The model](#the-model-a-task-runs-on) |
+| `--label <TEXT>` | What the session is for, told to whoever waits for its end and in its account |
+
+The command runs in the working directory, on ai-task's own input, output and terminal, without a shell. It needs
+`setpriv`, of util-linux.
+
+### What The Client Finds
+
+| Variable | Holds |
+|---|---|
+| `AI_TASK_URL` | The address its requests go to, without a path |
+| `AI_TASK_TOKEN` | The token they give, as `Authorization: Bearer` |
+| `AI_TASK_MODEL` | The model's name |
+| `AI_TASK_WINDOW` | The model's window in tokens, absent when the gateway declares none |
+| `AI_TASK_SESSION` | The session's number, by which ai-task knows a command started inside it |
+
+- **Claude Code** needs nothing more: it also finds its own variables, `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
+  those that name its models, all the session's, and `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+  Those that would lead it past the session are taken away: `ANTHROPIC_API_KEY`, `ANTHROPIC_SMALL_FAST_MODEL`,
+  `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_FOUNDRY` and `CLAUDE_CODE_USE_VERTEX`.
+- **OpenCode** reads them from its configuration, and runs with `--standalone`:
+
+  ```json
+  {"provider": {"ai-task": {
+    "npm": "@ai-sdk/openai-compatible",
+    "options": {"baseURL": "{env:AI_TASK_URL}/v1", "apiKey": "{env:AI_TASK_TOKEN}"},
+    "models": {"<MODEL>": {"limit": {"context": 524288, "output": 32000}}}
+  }}}
+  ```
+
+- **Codex** takes them on its command line, from a shell that ends on `exec`:
+
+  ```bash
+  ai-task run -- sh -c 'exec codex exec -m "$AI_TASK_MODEL" -c model_provider=ai-task \
+    -c "model_context_window=$AI_TASK_WINDOW" \
+    -c "model_providers.ai-task={name=\"ai-task\",env_key=\"AI_TASK_TOKEN\",wire_api=\"responses\",base_url=\"$AI_TASK_URL/v1\"}" \
+    "Draw the circuit that brief.md describes"' < /dev/null
+  ```
+
+  Without a terminal, Codex waits for its input to end before it begins, hence the last redirection.
+
+This version works with Claude Code 2.1.358, OpenCode 2.6.4 and Codex 0.179.0 without their interactive interfaces.
+A request goes through on `POST /v1/messages`, `/v1/chat/completions` or `/v1/responses`, for the session's model;
+ai-task refuses any other ([security.md](security.md#a-sessions-access)).
+
+### The Place Of A Session
+
+One session runs at a time, and its model stays in place until it ends:
+
+- A session waits for the tasks at work and for the session before it, and goes before the tasks that come after it, the
+  next request of a [file of requests](#many-requests-in-one-run) included. Inside another session, it is refused.
+- An image or a text that would load another model waits for the session's end. One on the session's model, or on a
+  model already loaded, goes at once, and so do vectors.
+- A task started inside the session goes at once, whatever its model: the session's own is loaded again at its next
+  request.
+- [`gateway stop`](#gateway-stop) is refused, and names the session.
+
+Each waits within its own `gateway.timeout`, then says who holds the place.
+
+### Its End And Its Account
+
+ai-task exits with the command's status, or 128 and the number of the signal that ended it; 127 is a command not found,
+126 one that cannot be run. An interruption from the terminal goes to the command, whose end ai-task waits for. A
+`SIGTERM` or a `SIGHUP` sent to ai-task ends the session: the command is told to end, and killed if it is still there 5 s
+later. Started under `nohup`, ai-task and its command outlive the terminal.
+
+One line on stderr then gives the session's account:
+
+```
+session model=qwen4-35b-a3b-basalt label="first real session" requests=6 tokens=64558+1072 cached=79% loads=1 waited=0.0s time=24.1s
+```
+
+| Figure | Holds |
+|---|---|
+| `requests` | The requests handed to the model |
+| `tokens` | The tokens read, those of the cache included, and written |
+| `cached` | The share of the tokens read that came from the cache |
+| `uncounted` | The requests whose answer gave no count, one cut short by the session's end among them, when there are any |
+| `loads` | The times the model had to be loaded |
+| `waited` | The time before the session had its place; `time` starts there |
+
+A gateway that stops during a session is not started again: the client is told so, and its next request goes on once the
+gateway runs.
+
 ## `models`
 
 ```
@@ -397,7 +501,7 @@ ai-task gateway stop
 ```
 
 Stops the gateway and frees what its models hold; the next task starts it again. It prints
-`gateway stopped`, or `gateway already stopped`, which is no error. While a model loads or answers a
+`gateway stopped`, or `gateway already stopped`, which is no error. Under [a session](#run), it is refused at once. While a model loads or answers a
 request, whoever sent it, the gateway is left running and the run fails with the models at work, after 6 s
 in which a request about to end may do so ([security.md](security.md#the-gateways-stop)). It is no task's
 run: the record gets no line.

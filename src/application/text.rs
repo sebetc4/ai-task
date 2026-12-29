@@ -1,7 +1,7 @@
 use anyhow::Result;
 
-use crate::application::Reached;
-use crate::domain::gateway::Running;
+use crate::application::{Place, Reached};
+use crate::domain::gateway::{Running, would_load};
 use crate::domain::model::{Model, Tokens, choose};
 use crate::domain::text::{Answer, CAPABILITY, IMAGE_CAPABILITY, Prompt, TASK, identity};
 
@@ -26,6 +26,7 @@ pub struct Written {
 #[derive(Debug)]
 pub struct Writer {
     model: String,
+    runs_here: bool,
     unloaded: bool,
     identity: Option<String>,
 }
@@ -44,6 +45,7 @@ impl Writer {
         let model = choose(TASK, needs, setting, &models)?;
         Ok(Writer {
             model: model.id.clone(),
+            runs_here: model.runs_here(),
             unloaded: model.unloaded(),
             identity: None,
         })
@@ -52,9 +54,13 @@ impl Writer {
     pub fn write(
         &mut self,
         gateway: &impl TextGateway,
+        place: &impl Place,
         prompt: &Prompt,
         reached: &mut Reached,
     ) -> Result<Written> {
+        let _held = place.share(&self.model, || {
+            Ok(self.runs_here && would_load(&gateway.running()?, &self.model))
+        })?;
         let swap = std::mem::take(&mut self.unloaded);
         reached.model = Some(self.model.clone());
         reached.swap = Some(swap);
@@ -86,6 +92,7 @@ mod tests {
     use anyhow::bail;
 
     use super::*;
+    use crate::application::tests::{Free, Taken};
 
     const CMD: &str = "guard -- /builds/basalt/v0.11.0/bin/basalt --model /models/reader.basalt";
     const IDENTITY: &str = "basalt/v0.11.0 reader.basalt";
@@ -133,7 +140,7 @@ mod tests {
         }
     }
 
-    fn runs(model: &str) -> Result<Vec<Running>> {
+    fn runs_as(model: &str) -> Result<Vec<Running>> {
         Ok(vec![Running {
             model: model.to_owned(),
             state: "ready".to_owned(),
@@ -189,13 +196,15 @@ mod tests {
 
     #[test]
     fn a_runs_first_request_alone_loads_the_model_and_reads_its_identity() {
-        let fake = fake(vec![runs("reader")]);
+        let fake = fake(vec![runs_as("reader")]);
         let mut writer = Writer::choose(&fake, Some("reader"), false).unwrap();
 
         for swap in [true, false] {
             let mut reached = Reached::default();
 
-            let written = writer.write(&fake, &prompt("one"), &mut reached).unwrap();
+            let written = writer
+                .write(&fake, &Free, &prompt("one"), &mut reached)
+                .unwrap();
 
             assert_eq!(
                 written,
@@ -226,21 +235,41 @@ mod tests {
     fn an_answer_is_kept_without_an_identity_that_the_next_one_looks_for_again() {
         let fake = fake(vec![
             Err(anyhow::anyhow!("no time was left")),
-            runs("another"),
-            runs("reader"),
+            runs_as("another"),
+            runs_as("reader"),
         ]);
         let mut writer = Writer::choose(&fake, Some("reader"), false).unwrap();
 
         let identities: Vec<Option<String>> = (0..3)
             .map(|_| {
                 writer
-                    .write(&fake, &prompt("one"), &mut Reached::default())
+                    .write(&fake, &Free, &prompt("one"), &mut Reached::default())
                     .unwrap()
                     .identity
             })
             .collect();
 
         assert_eq!(identities, [None, None, Some(IDENTITY.to_owned())]);
+    }
+
+    #[test]
+    fn a_model_takes_a_sessions_place_only_when_it_would_be_loaded_on_this_machine() {
+        for (status, runs, takes) in [
+            (Some("unloaded"), "another", true),
+            (Some("loaded"), "reader", false),
+            (None, "another", false),
+        ] {
+            let mut fake = fake(vec![runs_as(runs), runs_as(runs)]);
+            fake.models[2].status = status.map(str::to_owned);
+            let mut writer = Writer::choose(&fake, Some("reader"), false).unwrap();
+            let place = Taken::default();
+
+            writer
+                .write(&fake, &place, &prompt("one"), &mut Reached::default())
+                .unwrap();
+
+            assert_eq!(place.0.get(), Some(takes), "{status:?}");
+        }
     }
 
     #[test]
@@ -252,7 +281,7 @@ mod tests {
         let mut writer = Writer::choose(&fake, Some("reader"), false).unwrap();
         let mut reached = Reached::default();
 
-        let err = writer.write(&fake, &prompt("one"), &mut reached);
+        let err = writer.write(&fake, &Free, &prompt("one"), &mut reached);
 
         assert_eq!(err.unwrap_err().to_string(), "cut");
         assert_eq!(

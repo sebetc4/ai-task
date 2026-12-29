@@ -108,6 +108,17 @@ From Basalt v0.10.0 behind the same gateway:
 |---|---|
 | `chat/reasoning-left.json` | `POST /v1/chat/completions`, the body: 200, the end of the reasoning left in `content`, a first copy of the answer then `</think>`; the reasoning and the two copies shortened to a sample |
 
+## Sessions
+
+The last answer of a short session of each client, from Basalt v0.11.0 running Qwen4 35B behind llama-swap v286, a stream
+of events; the head is written again for HTTP/1.0:
+
+| Fixture | Captured from |
+|---|---|
+| `session/messages.http` | `POST /v1/messages`, Claude Code 2.1.358: the tokens of the cache counted beside the others |
+| `session/chat-completions.http` | `POST /v1/chat/completions`, OpenCode 2.6.4: the count in the last event before `[DONE]` |
+| `session/responses.http` | `POST /v1/responses`, Codex 0.179.0: the count in `response.completed`; the client's tools, which the server repeats, taken out |
+
 ## Text Embedding
 
 From llama-server v1.2.0 on the CPU, behind llama-swap v286. The texts are samples:

@@ -11,6 +11,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
+signal-hook = "0.4.7"
 toml = "1.2.3"
 
 [dev-dependencies]

@@ -42,6 +42,32 @@ key may have leaked.
 **What stays open**: a gateway still starting, to which another account that held its port gives it up between
 the second step and the third.
 
+## A Session's Access
+
+[`ai-task run`](commands.md#run) stands between an agent's client and the gateway for as long as the client runs. It
+listens on `127.0.0.1`, on a port the kernel picks.
+
+- **A token in place of the key.** 32 random bytes, made for the session, which end with it. The client finds it in its
+  environment, which other accounts cannot read. A request without it is refused before its body is read.
+- **Three routes, one model.** `POST` on `/v1/messages`, `/v1/chat/completions` and `/v1/responses`, for the session's
+  model alone. No request reaches a route that unloads a model, a server's own route, or another model.
+- **The body alone goes on.** ai-task writes the request to the gateway itself, after the checks of
+  [The Key](#the-key), made for each one: no header and no parameter of the client's is handed on.
+- **The answer as it comes**: its status, its type, its length, its delay before another try and its body. A client that
+  leaves, or closes its side of the connection, has its request closed at the gateway.
+- **Bounds**: a head of 64 KiB within 10 s, a body of 128 MiB, 32 requests at once, and 32 connections that have not given
+  the token, those refused counted until they leave, 10 s at most.
+- **The client ends with ai-task**, even killed: its port could go to another account, which would collect what the client
+  goes on sending.
+
+**What stays open**:
+
+- The session's agent can read the token in its environment, and ask the session's model what it wants while the session
+  lasts. A program that runs as the user can read the key file itself.
+- Another account can hold connections open and keep a session from being served. It gains nothing else.
+- A client started by a shell that does not `exec` it outlives a killed ai-task, and what a command leaves running outlives
+  its session: both go on asking a port that another account may then hold.
+
 ## The Gateway's Start
 
 A task that finds the gateway stopped starts it by the manager's `up`, asks its status again, then goes
@@ -71,9 +97,9 @@ refuses. A model whose server's address cannot be read leaves the gateway runnin
 A stop holds the lock of the start, so that neither runs under the other.
 
 **What stays open**: a request that comes between the last look and the end of the stop is cut, and so is one
-that llama-swap passed to a peer, whose server runs elsewhere. An agent's session on a local model has no
-request under way while it runs its own commands: a stop passes then, and its next request finds the gateway
-stopped.
+that llama-swap passed to a peer, whose server runs elsewhere. A session of `ai-task run` is safe between its requests,
+the stop being refused for as long as it lasts. An agent's session led on a local model any other way is not: a stop
+passes while it runs its own commands, and its next request finds the gateway stopped.
 
 ## What ai-task Sends
 
@@ -140,7 +166,7 @@ that bind the agent's own reads and writes. It therefore gives an agent its task
 | The key file | Reads | At each request; a regular file, refused when its group or other accounts can read it |
 | An input | Reads | A regular file, under an allowed directory once its links are resolved; never the key file or the configuration |
 | An output | Writes | In a directory that exists, under an allowed directory once its links are resolved; never through a link; never the key file, the configuration or the run's own input, `--force` or not, but for the recipe beside an image made again in its place |
-| `$XDG_STATE_HOME/ai-task/` | Writes | `delegations.jsonl` and `gateway.lock`; the directory created at mode 0700, the files at 0600 |
+| `$XDG_STATE_HOME/ai-task/` | Writes | `delegations.jsonl`, `gateway.lock`, `session.next` and `session.lock`, which holds the session's number, model and label; the directory created at mode 0700, the files at 0600 |
 
 The allowed directories are the working directory and those `paths.allowed` adds. A configured one that does
 not exist holds nothing. A path that goes through a name beginning with a dot under one of them is refused; a

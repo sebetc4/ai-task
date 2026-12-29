@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::domain::embedding::Role;
 use crate::domain::image::Size;
 use crate::domain::model::{Model, Tokens};
+use crate::domain::session::Account;
 
 const FAILURE: u8 = 1;
 
@@ -26,6 +27,7 @@ pub enum Parsed {
     GenerateText(GenerateText),
     Embed(Embed),
     Models(ListModels),
+    Run(Run),
     StopGateway,
 }
 
@@ -118,6 +120,20 @@ pub struct Embed {
     pub force: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct Run {
+    /// The model, among those the gateway serves [default: `models.session` in the configuration,
+    /// or the one model declaring `function_calling`]
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// What the session is for, told to whoever waits for its end and in its account
+    #[arg(long, value_name = "TEXT")]
+    pub label: Option<String>,
+    /// The client and its arguments, started without a shell
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    pub command: Vec<OsString>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Args)]
 pub struct ListModels {
     /// Print one JSON array in place of a line a model
@@ -152,6 +168,10 @@ enum Command {
         #[command(subcommand)]
         task: TextTask,
     },
+    /// Leads an agent's client on a local model for a whole session, the gateway's key never shown
+    /// to it: Claude Code finds its address and its model in its environment, another client in
+    /// AI_TASK_URL, AI_TASK_TOKEN and AI_TASK_MODEL
+    Run(Run),
     /// Lists the models the gateway serves: the name `--model` takes, the window in tokens, whether
     /// it is loaded and what it declares it can do, such as `vision` for a model that reads images
     Models(ListModels),
@@ -205,6 +225,7 @@ pub fn parse(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> P
                 TextTask::Embed(embed) => Parsed::Embed(embed),
             },
             Command::Models(list) => Parsed::Models(list),
+            Command::Run(run) => Parsed::Run(run),
             Command::Gateway {
                 command: GatewayCommand::Stop,
             } => Parsed::StopGateway,
@@ -248,6 +269,34 @@ pub fn run_line(done: &Done) -> String {
         line.push_str(" swap");
     }
     line
+}
+
+/// Told on stderr, stdout being the command's.
+pub fn session_line(
+    model: &str,
+    label: Option<&str>,
+    account: &Account,
+    waited: Duration,
+    time: Duration,
+) -> String {
+    let label = label.map_or(String::new(), |label| {
+        format!(" label={}", as_one_word(label))
+    });
+    let uncounted = match account.uncounted {
+        0 => String::new(),
+        uncounted => format!(" uncounted={uncounted}"),
+    };
+    format!(
+        "session model={}{label} requests={} tokens={} cached={}%{uncounted} loads={} \
+         waited={:.1}s time={:.1}s",
+        as_one_word(model),
+        account.requests,
+        tokens(account.tokens),
+        account.cached_percent(),
+        account.loads,
+        waited.as_secs_f64(),
+        time.as_secs_f64()
+    )
 }
 
 pub fn tokens(tokens: Tokens) -> String {
@@ -397,6 +446,34 @@ mod tests {
         assert_eq!(
             run_line(&done),
             "images/cover.png model=flux-3-image-klein tokens=1203+356 seed=7 time=8.0s"
+        );
+    }
+
+    #[test]
+    fn a_sessions_line_tells_its_account_and_the_answers_without_a_count_when_there_are_any() {
+        let mut account = Account::default();
+        account.requests = 76;
+        account.tokens = Tokens {
+            prompt: 11_520_400,
+            completion: 48_210,
+        };
+        account.cached = 11_300_000;
+        account.loads = 1;
+        let line = |label, account: &Account| {
+            let (waited, time) = (Duration::from_millis(12_340), Duration::from_secs(816));
+            session_line("qwen4", label, account, waited, time)
+        };
+
+        assert_eq!(
+            line(Some("the thermostat"), &account),
+            "session model=qwen4 label=\"the thermostat\" requests=76 tokens=11520400+48210 \
+             cached=98% loads=1 waited=12.3s time=816.0s"
+        );
+        account.uncounted = 2;
+        assert_eq!(
+            line(None, &account),
+            "session model=qwen4 requests=76 tokens=11520400+48210 cached=98% uncounted=2 loads=1 \
+             waited=12.3s time=816.0s"
         );
     }
 

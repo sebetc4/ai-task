@@ -53,6 +53,10 @@ implements them, `infrastructure/gateway.rs`, so that every request goes through
 of a request and its answer belong to the module named after the server that reads and writes them, `sd_server`,
 `llama_server` or `llama_swap`, or, for the one form that every server of texts shares, to `chat`.
 
+A session is led by `infrastructure/relay.rs`, which serves its client on threads of its own until the process ends.
+`infrastructure/place.rs` holds the one lock that sessions and tasks share, which the use cases reach through the port
+`Place`.
+
 ## Errors
 
 An error is an `anyhow` one with its context, and says what to do. No `.unwrap()` outside the tests. An error
@@ -62,7 +66,8 @@ characters.
 ## HTTP
 
 ai-task speaks HTTP/1.0 over the standard library's sockets, one request per connection, on the connection the
-gateway's check opened. An HTTP client that opens, pools or redirects connections by itself would reach past
+gateway's check opened. A session's client speaks HTTP/1.1 to ai-task, one request per connection too, and its answer
+ends as the gateway's does. An HTTP client that opens, pools or redirects connections by itself would reach past
 that check. An answer's body runs to its `Content-Length` or to the connection's close; a chunked one is
 refused.
 

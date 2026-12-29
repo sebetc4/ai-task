@@ -14,9 +14,9 @@ use crate::domain::image::{Made, Request};
 use crate::domain::model::Model;
 use crate::domain::text::{Answer as TextAnswer, Prompt};
 use crate::infrastructure::deadline::{Deadline, seconds};
-use crate::infrastructure::http::{self, Answer, Connection};
+use crate::infrastructure::http::{self, Answer, Connection, Sent};
 use crate::infrastructure::{
-    chat, key_file, llama_server, llama_swap, manager, sd_server, sockets, state,
+    chat, key_file, llama_server, llama_swap, manager, place, sd_server, sockets, state,
 };
 
 const MODELS_LIMIT: usize = 1 << 20;
@@ -28,7 +28,7 @@ pub const REST_WAIT: Duration = Duration::from_secs(6);
 
 const REST_POLL: Duration = Duration::from_millis(250);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Gateway<'a> {
     config: &'a Config,
     deadline: Deadline,
@@ -86,8 +86,36 @@ impl<'a> Gateway<'a> {
         self.deadline = Deadline::starting_now(self.config.timeout);
     }
 
+    pub fn deadline(&self) -> Deadline {
+        self.deadline
+    }
+
+    /// For a session, which outlives the gateway it began on: one that restarted is found again, one
+    /// that stopped is left so.
+    pub fn running_in_session(&mut self) -> Result<Vec<Running>> {
+        self.renew_deadline();
+        self.running().or_else(|_| {
+            let manager = &self.config.manager;
+            let Status::Running { listen, pid } = manager::status(manager, self.deadline)? else {
+                bail!(
+                    "the gateway stopped since the session began, and a session does not start it \
+                     again: `{} up` does, and the session's next request then goes on",
+                    manager.display()
+                );
+            };
+            (self.listen, self.pid) = (listen, pid);
+            self.running()
+        })
+    }
+
+    /// The answer is the caller's to read, as it comes.
+    pub fn send_in_session(&self, route: &str, json: &[u8]) -> Result<Sent> {
+        http::send(self.connect()?, route, json, self.deadline)
+    }
+
     pub fn stop(config: &'a Config, state: &Path, rest_wait: Duration) -> Result<bool> {
         let deadline = Deadline::starting_now(config.timeout);
+        let _no_session = place::refuse_under_a_session(state)?;
         let _changing = state::lock(state, deadline)?;
         let Status::Running { listen, pid } = manager::status(&config.manager, deadline)? else {
             return Ok(false);
