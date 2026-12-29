@@ -13,6 +13,9 @@ const HELD_TOO_LONG: Duration = Duration::from_secs(180);
 /// Longer than a normal demand waits by default, so that those that came before have gone.
 const BACKGROUND_RISES: Duration = Duration::from_secs(600);
 
+/// Past it, a normal task goes at a rest of an interactive session, before its own time runs out.
+const NORMAL_PASSES: Duration = Duration::from_secs(180);
+
 const LOAD: Duration = Duration::from_secs(15);
 
 const TOKENS_READ_A_SECOND: u64 = 15_000;
@@ -184,8 +187,14 @@ impl Queue {
         if demand.is_session() {
             return demand.level > session.level || demand.is_held_too_long(now);
         }
+        let level = match demand.level {
+            Level::Normal if demand.waited(now) >= NORMAL_PASSES => {
+                session.level.max(Level::Normal)
+            }
+            _ => demand.risen_level(now),
+        };
         demand.inside.as_ref() == Some(&session.number)
-            || match demand.risen_level(now).cmp(&session.level) {
+            || match level.cmp(&session.level) {
                 Ordering::Greater => true,
                 Ordering::Equal => {
                     demand.model == session.model || self.may_have_the_place(demand, now)
@@ -456,8 +465,25 @@ mod tests {
         let lower = [rests, text(2, Background)];
         assert_eq!(goes(&queue(&lower, CHAT), 601), None);
         assert_eq!(goes(&queue(&lower, CHAT), 602), Some("2"));
-        let above = [resting(session(1, Interactive), 0), text(2, Normal)];
-        assert_eq!(goes(&queue(&above, CHAT), 9_000), None);
+    }
+
+    #[test]
+    fn an_interactive_session_at_rest_lets_a_normal_task_by_once_it_waited_three_minutes() {
+        let behind = |demand: Demand| [resting(session(1, Interactive), 0), demand];
+
+        for task in [text(2, Normal), image(2, Normal)] {
+            let demands = behind(task);
+            assert_eq!(goes(&queue(&demands, CHAT), 181), None);
+            assert_eq!(goes(&queue(&demands, CHAT), 182), Some("2"));
+        }
+        let demands = behind(image(2, Normal));
+        let mut just_loaded = queue(&demands, CHAT);
+        just_loaded.in_place.as_mut().unwrap().since = at(180);
+        assert_eq!(goes(&just_loaded, 329), None);
+        assert_eq!(goes(&just_loaded, 330), Some("2"));
+        for never in [text(2, Background), session(2, Normal)] {
+            assert_eq!(goes(&queue(&behind(never), CHAT), 9_000), None);
+        }
     }
 
     #[test]

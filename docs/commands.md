@@ -132,15 +132,16 @@ The next turn goes:
    session, and 300 s at most;
 3. then to the one that came first.
 
-A session keeps its model between its requests, but lets by, each at once:
+A session keeps its model between its requests, but lets by:
 
-- a request of a higher level;
+- a request of a higher level, at once;
 - a task of its level on the session's model or on the one in place, or on another once that one has been there for the
   time above;
-- a task started inside it.
+- a task started inside it, at once;
+- a normal task that has waited three minutes for an interactive session, as if it were of its level.
 
-A task of a lower level waits for its end, and so does another session of its level or below. A normal task thus fails
-when an interactive session lasts longer than its `gateway.timeout`.
+Another session of its level or below waits for its end. So does a background task behind an interactive session; behind a
+normal one, it goes as a normal task once it has waited ten minutes.
 
 A request that waits past `gateway.timeout` fails, and says what went before it. [`ai-task queue`](#queue) tells what runs
 and what waits.

@@ -174,6 +174,15 @@ impl Ticket {
     }
 }
 
+impl Drop for Ticket {
+    /// Closing it is not enough: a program being started holds a copy of it until it runs.
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
+    }
+}
+
 /// None for a turn that came at once.
 pub fn waited_since(start: Instant) -> Duration {
     Some(start.elapsed())
@@ -388,6 +397,18 @@ mod tests {
         assert_eq!(files(dir.path()), 2);
         drop(second);
         assert_eq!(numbers(dir.path()), [""; 0]);
+    }
+
+    #[test]
+    fn a_demand_dropped_is_gone_even_while_a_program_being_started_holds_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ticket = enter(dir.path(), image(1));
+        let as_a_child_before_it_runs = ticket.file.as_ref().unwrap().try_clone().unwrap();
+
+        drop(ticket);
+
+        assert_eq!(numbers(dir.path()), [""; 0]);
+        drop(as_a_child_before_it_runs);
     }
 
     #[test]
@@ -629,6 +650,7 @@ mod tests {
             Err(TryLockError::WouldBlock)
         ));
         drop(closed);
-        assert!(whole.try_lock_shared().is_ok());
+        // Comes once no program being started holds a copy of it.
+        whole.lock_shared().unwrap();
     }
 }
