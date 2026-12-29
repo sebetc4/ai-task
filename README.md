@@ -19,18 +19,28 @@ cover.png model=flux-3-image-klein seed=1390849818 time=19.6s swap
 | [`ai-task text embed`](docs/commands.md#text-embed) | Turns a file of texts into the vectors a search compares |
 | [`ai-task gateway stop`](docs/commands.md#gateway-stop) | Stops the gateway, unless a model is at work |
 
+## What It Works With
+
+ai-task runs no model and configures none. Two programs on the same machine do, and it talks to both:
+
+| Program | What it does | What ai-task asks of it |
+|---|---|---|
+| The gateway, [llama-swap](https://github.com/mostlygeek/llama-swap) | Serves every model at one address, and loads the one a request names | The work: which models it serves, then the image or the vectors, over HTTP with the gateway's key |
+| The gateway's manager, [ai-ctl](https://github.com/sebetc4/ai-ctl) | Installs llama-swap, writes its configuration and its key, starts it and stops it | The gateway's state, by commands: whether it runs and at which address, its start when a task finds it stopped, its stop |
+
+A task asks ai-ctl where the gateway is, then sends its request to llama-swap itself: no prompt, text or image goes
+through ai-ctl. Another manager can take ai-ctl's place, if it answers
+[the same few commands](docs/commands.md#the-gateways-manager).
+
 ## What It Needs
 
 - Fedora 44 on x86-64, the one system it is built and tested on.
-- A llama-swap gateway on the same machine, reached on a loopback address, and its key in a file.
-- The gateway's manager: a program that says whether the gateway runs, starts it and stops it, by the
-  few commands [the command reference](docs/commands.md#the-gateways-manager) lists. ai-task starts a
-  stopped gateway through it and configures nothing.
+- ai-ctl, or another manager, and the gateway it runs, on a loopback address of the same machine.
 - A model for each task: behind sd-server, of
   [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), for an image; behind
   llama-server, of [llama.cpp](https://github.com/ggml-org/llama.cpp), for an embedding.
 
-This version runs against llama-swap v286, sd-server `master-1307-0a45f1e` and llama-server v1.2.0; part of
+This version runs against ai-ctl 0.5.1, llama-swap v286, sd-server `master-1307-0a45f1e` and llama-server v1.2.0; part of
 its tests read answers of earlier ones.
 
 ## Installing It
@@ -61,7 +71,7 @@ ai-task reads `~/.config/ai-task/config.toml`, where two keys are required:
 
 ```toml
 [gateway]
-manager = "~/.local/bin/manager"   # the gateway's manager
+manager = "~/.local/bin/manager"   # the gateway's manager, ai-ctl or another
 key_file = "~/.local/state/key"    # the file holding the gateway's key, which its owner alone may read
 ```
 
