@@ -25,8 +25,9 @@ jobs:
       image: registry.fedoraproject.org/fedora:44@sha256:a5c76b471c89e0d9dff4aa8bf4a6b0085e7f8aacdf7023c48127cc66616059a5
     steps:
       - name: Packages
-        # git before the checkout, which otherwise downloads the tree without its history.
-        run: dnf install -y --setopt=install_weak_deps=False git-core gcc python3
+        # git before the checkout, which otherwise downloads the tree without its history; util-linux
+        # for `setpriv`, by which `ai-task run` starts its command in the tests.
+        run: dnf install -y --setopt=install_weak_deps=False git-core gcc python3 util-linux
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

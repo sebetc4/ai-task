@@ -592,11 +592,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut first = enter(dir.path(), image(1));
         first.take(at(2));
-        let folder = dir.path().join(FOLDER);
-        let writable = |mode| {
-            std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).unwrap();
-        };
-        writable(0o500);
+        // Permissions would not keep root from writing it.
+        std::fs::create_dir(dir.path().join(FOLDER).join("2")).unwrap();
 
         let mut unseen = enter(dir.path(), image(2));
 
@@ -605,7 +602,6 @@ mod tests {
         assert_eq!(numbers(dir.path()), ["1"]);
         drop(first);
         assert_eq!(waits_for(&mut unseen, 3), None);
-        writable(0o700);
     }
 
     #[test]

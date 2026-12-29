@@ -5,7 +5,7 @@ is in [commands.md](commands.md); what it must never do, in [security.md](securi
 
 ## Building And Checking
 
-On Fedora 44, with a linker such as `gcc` and [rustup](https://rustup.rs), which installs the toolchain
+On Fedora 44, with util-linux, a linker such as `gcc` and [rustup](https://rustup.rs), which installs the toolchain
 `rust-toolchain.toml` pins at the first `cargo` command. `Cargo.toml`'s `rust-version` names the same version
 and moves with it.
 
@@ -101,7 +101,7 @@ as the run's artifact `ai-task` for 14 days.
 | The Rust toolchain | `rust-toolchain.toml` |
 | The crates | `Cargo.lock`, with `--locked` |
 
-The packages of the build, `gcc`, `git-core` and `python3`, are Fedora 44's at the run: its `updates` repository
+The packages of the build, `gcc`, `git-core`, `python3` and `util-linux`, are Fedora 44's at the run: its `updates` repository
 keeps the newest build alone, so that a pinned version would break at the next update.
 
 ### What It Trusts
