@@ -1,5 +1,10 @@
 # Changelog — ai-task
 
+## 0.2.1 — 2026-12-29
+
+The first release published of 0.2: the build of 0.2.0 stopped on its own tests, and nothing of it was published. This one
+holds what 0.2.0's entry says, below, and no other change for who uses it.
+
 ## 0.2.0 — 2026-12-29
 
 Texts, whole sessions of an agent's client, and one queue for every request made of a local model.
