@@ -55,7 +55,7 @@ under:
 
 ```bash
 dir=$(mktemp -d)
-gh release download v0.1.0 -R <owner>/ai-task -D "$dir"
+gh release download v0.2.0 -R <owner>/ai-task -D "$dir"
 (cd "$dir" && sha256sum -c SHA256SUMS) && install -Dm 0755 "$dir/ai-task" ~/.local/bin/ai-task
 ai-task --version
 ```

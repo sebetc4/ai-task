@@ -1,5 +1,29 @@
 # Changelog — ai-task
 
+## 0.2.0 — unreleased
+
+Texts, whole sessions of an agent's client, and one queue for every request made of a local model.
+
+- `ai-task text generate --instruction <FILE> --text <FILE> --out <JSON>` has a language model answer an instruction on
+  a text, and on an image with `--image`. `--schema` holds the answer to a JSON Schema, `--max-tokens` bounds it and
+  `--no-reasoning` has it given at once. An answer is written only when it is whole, with the model and the build that
+  gave it. `--requests <JSONL>` takes a file of many requests, each answered or failed alone.
+- `ai-task run -- <COMMAND>` leads an agent's client, such as Claude Code, OpenCode or Codex, on a local model for a
+  whole session. The client gets an address and a token of its own, never the gateway's key, and reaches one model by
+  three routes. `--label` names the session, and one line tells what it cost.
+- Every request waits its turn in one queue, whichever command asked for it. `--priority` gives its level: `interactive`,
+  `normal` or `background`, which waits as long as it takes. A session keeps its model between its requests, and lets a
+  higher request by without its client seeing an error.
+- `ai-task queue`, with `--json`, tells what runs and what waits.
+- `ai-task models`, with `--json`, lists the models the gateway serves, their windows and what each can do.
+- `models.text` and `models.session` set the model of a text and of a session in the configuration.
+
+What changes for a user of 0.1.0:
+
+- An image or a file of vectors may wait for its turn. Its line then holds `waited=`, before `time=`, and each line of the
+  record holds `waited`.
+- `ai-task gateway stop` is refused at once while a request runs or waits, or a session lasts, and names it.
+
 ## 0.1.0 — 2026-12-29
 
 The first release: images, text embeddings and the gateway's stop, for Fedora 44.
