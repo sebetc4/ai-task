@@ -1,6 +1,6 @@
 # Changelog — ai-task
 
-## 0.2.0 — unreleased
+## 0.2.0 — 2026-12-29
 
 Texts, whole sessions of an agent's client, and one queue for every request made of a local model.
 
