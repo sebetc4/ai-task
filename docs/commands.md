@@ -295,7 +295,7 @@ it has one, and of its answer:
 
 The instruction, the schema and the options are the same for all, and so is the model. The file holds at most
 1 MiB. It is refused before any request, by the line's number, for a line that is no such object, another field
-or an `out` given twice, and when an `out` is a file the run reads.
+or an `out` given twice, and when an `out` is a file the run reads, whatever the name that leads to it.
 
 The requests go one at a time, in the file's order, and each answer is written as it comes. One that fails is told
 on stderr by its line, and the next one goes:
@@ -304,8 +304,10 @@ on stderr by its line, and the next one goes:
 error: line 2: the input reports/april.md does not exist
 ```
 
-After three failures in a row for the same cause, such as a refused schema or a model that does not load, the run
-ends and says how many requests were not sent. To go on after a run that ended or was stopped, run it again on the
+After three failures in a row for one cause that the requests left would meet too, such as a gateway that stopped or
+a model that does not load, the run ends and says how many were not sent. As long as no request is answered, a
+request the model refuses and an answer cut by its limit count too, since the schema or the options, which all share,
+may be at fault. To go on after a run that ended or was stopped, run it again on the
 requests that have no answer yet: without `--force`, one whose file exists fails.
 
 The line gives the requests answered and failed, and the tokens of those answered:

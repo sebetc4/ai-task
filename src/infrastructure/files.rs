@@ -123,13 +123,33 @@ pub fn read_input(path: &Path, allowed: &Allowed, limit: u64) -> Result<Vec<u8>>
         .with_context(|| format!("the input {shown} holds more than {limit} bytes"))
 }
 
+fn parent_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
+/// One path for every name that leads to a file through its folders, the file there or not.
+pub fn resolved(path: &Path) -> PathBuf {
+    match (fs::canonicalize(parent_of(path)), path.file_name()) {
+        (Ok(parent), Some(name)) => parent.join(name),
+        _ => path.to_owned(),
+    }
+}
+
 pub fn refuse_inputs_as_outputs(inputs: &[&Path], outputs: &[&Path]) -> Result<()> {
     let inode = |path: &&Path| fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
     let read: HashSet<(u64, u64)> = inputs.iter().filter_map(inode).collect();
-    let written_over = |output: &&&Path| inode(output).is_some_and(|output| read.contains(&output));
+    // An input that is not there yet would be read once a request before it has written it.
+    let read_later: HashSet<PathBuf> = inputs.iter().map(|input| resolved(input)).collect();
+    let written_over = |output: &&&Path| {
+        inode(output).is_some_and(|output| read.contains(&output))
+            || read_later.contains(&resolved(output))
+    };
     if let Some(output) = outputs.iter().find(written_over) {
         bail!(
-            "the output {} is the run's own input, which `--force` would replace: name another path",
+            "the output {} is the run's own input, which it would replace: name another path",
             output.display()
         );
     }
@@ -152,10 +172,7 @@ impl Output {
         let Some(name) = path.file_name() else {
             bail!("the output {shown} names no file");
         };
-        let parent = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
+        let parent = parent_of(path);
         let dir = match File::open(parent) {
             Ok(dir) => dir,
             Err(err) if err.kind() == ErrorKind::NotFound => bail!(

@@ -6,6 +6,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::application::text::Written;
+use crate::infrastructure::files::resolved;
 use crate::infrastructure::json_lines;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -26,8 +27,7 @@ pub fn read_requests(lines: &[u8]) -> Result<Vec<Request>> {
                  one, `image` alone, each a path"
             );
         };
-        let out = std::path::absolute(&request.out).unwrap_or_else(|_| request.out.clone());
-        if let Some(earlier) = line_of_out.insert(out, number) {
+        if let Some(earlier) = line_of_out.insert(resolved(&request.out), number) {
             bail!("line {number} gives the `out` of line {earlier} again: each answer has its own");
         }
         requests.push(request);

@@ -1,18 +1,16 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::domain::model::{Tokens, check_answering_model};
-use crate::domain::text::{Answer, Prompt};
+use crate::domain::text::{Answer, OneRequestFailed, Prompt};
 use crate::infrastructure::base64;
 
 pub const ROUTE: &str = "/v1/chat/completions";
 
 /// The longest window served, 524,288 tokens, written whole beside its reasoning.
 pub const ANSWER_LIMIT: usize = 16 << 20;
-
-/// A server may leave the end of the reasoning before its answer.
-const REASONING_END: &str = "</think>";
 
 #[derive(Serialize)]
 struct Body<'a> {
@@ -128,7 +126,7 @@ struct AnswerMessage {
     content: Option<String>,
 }
 
-pub fn read_answer(body: &[u8], model: &str, max_tokens: u32) -> Result<Answer> {
+pub fn read_answer(body: &[u8], model: &str, prompt: &Prompt) -> Result<Answer> {
     let Completion {
         model: named,
         usage,
@@ -137,28 +135,42 @@ pub fn read_answer(body: &[u8], model: &str, max_tokens: u32) -> Result<Answer> 
         format!("the gateway's answer on {ROUTE} is no completion ai-task can read")
     })?;
     check_answering_model(model, &named)?;
+    let failed = |told: String| Err(OneRequestFailed(told).into());
     let count = choices.len();
     let Ok([choice]) = <[Choice; 1]>::try_from(choices) else {
-        bail!("model `{model}` gave {count} answers where one was asked");
+        return failed(format!(
+            "model `{model}` gave {count} answers where one was asked"
+        ));
     };
     match choice.finish_reason.as_deref() {
         Some("stop") => {}
-        Some("length") => bail!(
-            "the answer of model `{model}` was cut after {} tokens, its reasoning included, on the \
-             bound of `--max-tokens`, {max_tokens}, or at the end of the model's window: raise that \
-             bound, turn the reasoning off or shorten what is asked",
-            usage.completion_tokens
-        ),
-        Some(reason) => bail!("the answer of model `{model}` ended on `{reason}`, not on its own"),
-        None => bail!("the answer of model `{model}` gives no reason for its end"),
+        Some("length") => {
+            return failed(format!(
+                "the answer of model `{model}` was cut after {} tokens, its reasoning included, on \
+                 the bound of `--max-tokens`, {}, or at the end of the model's window: raise that \
+                 bound, turn the reasoning off or shorten what is asked",
+                usage.completion_tokens, prompt.max_tokens
+            ));
+        }
+        Some(reason) => {
+            return failed(format!(
+                "the answer of model `{model}` ended on `{reason}`, not on its own"
+            ));
+        }
+        None => {
+            return failed(format!(
+                "the answer of model `{model}` gives no reason for its end"
+            ));
+        }
     }
     let content = choice.message.content.unwrap_or_default();
-    let text = content
-        .rsplit_once(REASONING_END)
-        .map_or(content.as_str(), |(_, answer)| answer)
-        .trim();
+    let text = match prompt.reasoning {
+        true => without_reasoning_left(&content),
+        false => &content,
+    }
+    .trim();
     if text.is_empty() {
-        bail!("model `{model}` gave an empty answer");
+        return failed(format!("model `{model}` gave an empty answer"));
     }
     Ok(Answer {
         text: text.to_owned(),
@@ -167,6 +179,21 @@ pub fn read_answer(body: &[u8], model: &str, max_tokens: u32) -> Result<Answer> 
             completion: usage.completion_tokens,
         },
     })
+}
+
+/// A server may leave the end of the reasoning, or the whole of it, before the answer. A tag that
+/// the answer opens itself, or that its JSON holds, is the answer's own.
+fn without_reasoning_left(content: &str) -> &str {
+    let Some((reasoning, answer)) = content.rsplit_once("</think>") else {
+        return content;
+    };
+    let reasoning = reasoning.trim_start();
+    let reasoning = reasoning.strip_prefix("<think>").unwrap_or(reasoning);
+    let own = reasoning.contains("<think>") || serde_json::from_str::<IgnoredAny>(content).is_ok();
+    match own {
+        true => content,
+        false => answer,
+    }
 }
 
 #[cfg(test)]
@@ -191,8 +218,27 @@ mod tests {
         serde_json::from_slice(bytes).unwrap()
     }
 
+    fn asked(reasoning: bool, max_tokens: u32) -> Prompt {
+        Prompt {
+            message: "a text\n\nan instruction".to_owned(),
+            image: None,
+            schema: None,
+            reasoning,
+            max_tokens,
+        }
+    }
+
     fn read(answer: &Value) -> Result<Answer> {
-        read_answer(answer.to_string().as_bytes(), MODEL, 32_000)
+        read_answer(answer.to_string().as_bytes(), MODEL, &asked(true, 32_000))
+    }
+
+    fn content_read(content: &str, reasoning: bool) -> String {
+        let mut answer = json_of(body_of(REASONING));
+        answer["choices"][0]["message"]["content"] = content.into();
+        let body = answer.to_string();
+        read_answer(body.as_bytes(), MODEL, &asked(reasoning, 32_000))
+            .unwrap()
+            .text
     }
 
     fn refused(edit: impl FnOnce(&mut Value)) -> String {
@@ -245,13 +291,13 @@ mod tests {
 
     #[test]
     fn the_captured_answers_give_their_text_and_their_tokens_without_the_reasoning() {
-        let read = read_answer(body_of(REASONING), MODEL, 32_000).unwrap();
+        let read = read_answer(body_of(REASONING), MODEL, &asked(true, 32_000)).unwrap();
         let answer = json_of(body_of(REASONING));
         assert_eq!(read.text, "Coffee and Wet Earth");
         assert_eq!(answer["usage"]["prompt_tokens"], read.tokens.prompt);
         assert_eq!(answer["usage"]["completion_tokens"], read.tokens.completion);
 
-        let read = read_answer(body_of(IMAGE), MODEL, 32_000).unwrap();
+        let read = read_answer(body_of(IMAGE), MODEL, &asked(true, 32_000)).unwrap();
         assert_eq!(json_of(read.text.as_bytes())["parts"][0]["shape"], "circle");
     }
 
@@ -262,18 +308,34 @@ mod tests {
         assert!(before.starts_with('{') && after.starts_with('{'));
 
         assert_eq!(
-            read_answer(REASONING_LEFT, MODEL, 32_000).unwrap().text,
+            read_answer(REASONING_LEFT, MODEL, &asked(true, 32_000))
+                .unwrap()
+                .text,
             after
         );
 
-        let mut twice = json_of(REASONING_LEFT);
-        twice["choices"][0]["message"]["content"] = "a</think>b</think>\n\n c \n".into();
-        assert_eq!(read(&twice).unwrap().text, "c");
+        for left in ["a</think>b</think>\n\n c \n", " <think>a</think>c"] {
+            assert_eq!(content_read(left, true), "c", "{left}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_holds_the_tag_as_its_own_is_kept_whole() {
+        for (content, reasoning) in [
+            ("Put <think>…</think> around the reasoning.", true),
+            ("{\"tag\": \"</think>\"}", true),
+            ("The tag </think> ends it.", false),
+        ] {
+            assert_eq!(content_read(content, reasoning), content);
+        }
     }
 
     #[test]
     fn an_answer_cut_on_its_bound_is_refused_with_the_bound_and_none_of_its_text() {
-        let err = format!("{:#}", read_answer(body_of(BOUND), MODEL, 16).unwrap_err());
+        let err = format!(
+            "{:#}",
+            read_answer(body_of(BOUND), MODEL, &asked(true, 16)).unwrap_err()
+        );
 
         assert!(err.contains("cut after 16 tokens"), "{err}");
         assert!(err.contains("`--max-tokens`, 16"), "{err}");

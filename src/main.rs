@@ -14,7 +14,7 @@ use ai_task::domain::config::Config;
 use ai_task::domain::embedding;
 use ai_task::domain::image::{self, Request};
 use ai_task::domain::model::Tokens;
-use ai_task::domain::text::{self, Image, Prompt};
+use ai_task::domain::text::{self, Image, OneRequestFailed, Prompt};
 use ai_task::infrastructure::files::{Allowed, Output, read_input, refuse_inputs_as_outputs};
 use ai_task::infrastructure::gateway::{Gateway, REST_WAIT};
 use ai_task::infrastructure::record;
@@ -336,11 +336,13 @@ fn answer_each(command: &GenerateText, file: &Path, err: &mut impl Write) -> Res
                 0
             }
             Err(cause) => {
+                // Until one is answered, what the requests share may be at fault, such as the schema.
+                let own = each.answered > 0 && cause.is::<OneRequestFailed>();
                 let told = format!("{cause:#}");
-                same_failures = if told == last_cause {
-                    same_failures + 1
-                } else {
-                    1
+                same_failures = match told == last_cause {
+                    _ if own => 0,
+                    true => same_failures + 1,
+                    false => 1,
                 };
                 last_cause = told;
                 each.failed += 1;

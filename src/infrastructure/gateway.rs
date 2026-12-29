@@ -304,7 +304,7 @@ impl TextGateway for Gateway<'_> {
     fn answer(&self, model: &str, prompt: &Prompt) -> Result<TextAnswer> {
         let body = chat::body(model, prompt)?;
         let answer = self.post_until_free(chat::ROUTE, model, &body, chat::ANSWER_LIMIT)?;
-        chat::read_answer(&answer, model, prompt.max_tokens)
+        chat::read_answer(&answer, model, prompt)
     }
 }
 

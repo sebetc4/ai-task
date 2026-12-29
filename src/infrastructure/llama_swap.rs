@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::domain::embedding::{Forms, Profile};
 use crate::domain::gateway::Running;
 use crate::domain::model::Model;
+use crate::domain::text::OneRequestFailed;
 use crate::infrastructure::deadline::seconds;
 use crate::infrastructure::http::Answer;
 
@@ -143,11 +144,14 @@ pub fn refusal(answer: &Answer, route: &str, model: Option<&str>, manager: &Path
             "the backend of {what} ended without an answer (502){said}: {log} says why, and \
              {not_again}, which would load the model again"
         ),
-        (400..=499, false, _) if said.contains(" context ") => anyhow!(
-            "{what} refused the request ({status}){said}: shorten what it reads or split it, since \
-             ai-task cuts nothing"
-        ),
-        (400..=499, false, _) => anyhow!("{what} refused the request ({status}){said}"),
+        (400..=499, false, _) => {
+            let advice = match said.contains(" context ") {
+                true => ": shorten what it reads or split it, since ai-task cuts nothing",
+                false => "",
+            };
+            let told = format!("{what} refused the request ({status}){said}{advice}");
+            OneRequestFailed(told).into()
+        }
         _ => anyhow!("{what} failed ({status}){said}: {log} says why, and {not_again}"),
     }
 }

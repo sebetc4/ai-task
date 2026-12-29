@@ -506,16 +506,14 @@ fn an_answer_already_there_is_kept_and_the_others_written() {
 }
 
 #[test]
-fn a_run_ends_after_three_failures_in_a_row_for_one_cause() {
+fn a_run_that_answered_none_ends_after_three_failures_in_a_row_for_one_cause() {
     let refused = || SCHEMA_REFUSED.to_vec();
     let outcome = generate_each(
         &["a", "b", "c", "d", "e", "f", "g", "h"],
         vec![
             models(),
-            refused(),
-            refused(),
-            REASONING.to_vec(),
-            RUNNING.to_vec(),
+            BOUND.to_vec(),
+            BOUND.to_vec(),
             refused(),
             refused(),
             refused(),
@@ -524,20 +522,104 @@ fn a_run_ends_after_three_failures_in_a_row_for_one_cause() {
     );
 
     assert_eq!(outcome.status, 1);
-    assert!(
-        outcome.stdout.contains(" answered=1 failed=5 "),
-        "{}",
-        outcome.stdout
-    );
+    assert_eq!(outcome.stdout, "");
     let told: Vec<&str> = outcome.stderr.lines().collect();
-    assert_eq!(told.len(), 6, "{}", outcome.stderr);
-    assert!(told[4].contains("line 6"), "{}", outcome.stderr);
+    assert_eq!(told.len(), 7, "{}", outcome.stderr);
+    assert!(told[4].contains("line 5"), "{}", outcome.stderr);
     assert!(
-        told[5].contains("2 of 8 requests not sent"),
+        told[5].contains("3 of 8 requests not sent"),
         "{}",
         outcome.stderr
     );
-    assert_eq!(outcome.run.record().len(), 6);
+    assert_eq!(outcome.run.record().len(), 5);
+}
+
+#[test]
+fn failures_that_are_each_requests_own_end_no_run_once_one_was_answered() {
+    let image_refused = include_bytes!("fixtures/chat/image-refused.http").to_vec();
+    for own in [BOUND.to_vec(), image_refused] {
+        let outcome = generate_each(
+            &["a", "b", "c", "d", "e"],
+            vec![
+                models(),
+                REASONING.to_vec(),
+                RUNNING.to_vec(),
+                own.clone(),
+                own.clone(),
+                own,
+                REASONING.to_vec(),
+            ],
+            |_| {},
+        );
+
+        assert!(
+            outcome.stdout.contains(" answered=2 failed=3 "),
+            "{}{}",
+            outcome.stdout,
+            outcome.stderr
+        );
+        assert!(!outcome.stderr.contains("not sent:"), "{}", outcome.stderr);
+    }
+}
+
+#[test]
+fn a_gateway_that_fails_three_requests_in_a_row_ends_the_run_whatever_was_answered() {
+    let failed = include_bytes!("fixtures/gateway/start-failed.http").to_vec();
+
+    let outcome = generate_each(
+        &["a", "b", "c", "d", "e", "f"],
+        vec![
+            models(),
+            REASONING.to_vec(),
+            RUNNING.to_vec(),
+            failed.clone(),
+            failed.clone(),
+            failed,
+        ],
+        |_| {},
+    );
+
+    assert!(
+        outcome.stdout.contains(" answered=1 failed=3 "),
+        "{}",
+        outcome.stdout
+    );
+    assert!(
+        outcome.stderr.contains("2 of 6 requests not sent"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn two_requests_never_share_an_output_nor_read_one_another_writes_however_named() {
+    for (lines, told) in [
+        (
+            "{\"text\": \"note.txt\", \"out\": \"answers/a.json\"}\n\
+             {\"text\": \"note.txt\", \"out\": \"linked/../answers/a.json\"}\n",
+            "line 2",
+        ),
+        (
+            "{\"text\": \"note.txt\", \"out\": \"answers/a.json\"}\n\
+             {\"text\": \"note.txt\", \"out\": \"linked/a.json\"}\n",
+            "line 2",
+        ),
+        (
+            "{\"text\": \"note.txt\", \"out\": \"answers/b.txt\"}\n\
+             {\"text\": \"linked/b.txt\", \"out\": \"c.json\"}\n",
+            "own input",
+        ),
+    ] {
+        let args = [&MANY[..], &["--force"]].concat();
+
+        let outcome = generate_with(Some(MODEL), &args, Vec::new(), |run| {
+            std::fs::create_dir(run.path("work/answers")).unwrap();
+            std::os::unix::fs::symlink("answers", run.path("work/linked")).unwrap();
+            std::fs::write(run.path("work/requests.jsonl"), lines).unwrap();
+        });
+
+        outcome.assert_refused_unasked_with(told);
+    }
 }
 
 #[test]

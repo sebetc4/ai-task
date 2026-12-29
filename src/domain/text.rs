@@ -1,3 +1,5 @@
+use std::fmt;
+
 use anyhow::{Result, bail};
 
 use crate::domain::model::Tokens;
@@ -66,6 +68,18 @@ pub struct Answer {
     pub text: String,
     pub tokens: Tokens,
 }
+
+/// A failure that another request of the same run may well not meet.
+#[derive(Debug)]
+pub struct OneRequestFailed(pub String);
+
+impl fmt::Display for OneRequestFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for OneRequestFailed {}
 
 /// Stands for the identity that the gateway publishes for no model that writes text: its server's
 /// build and its file, of which no other folder is told.
