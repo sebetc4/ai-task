@@ -1,0 +1,8 @@
+HTTP/1.0 200 OK
+Content-Length: 1349
+Content-Type: application/json
+Date: Tue, 29 Dec 2026 14:54:01 GMT
+Server: BaseHTTP/0.6 Python/3.13.12
+X-Request-Id: chatcmpl-517774beeef340d9b8826344
+
+{"id": "chatcmpl-517774beeef340d9b8826344", "object": "chat.completion", "created": 1798556041, "model": "qwen4-35b-a3b-basalt", "choices": [{"index": 0, "message": {"role": "assistant", "content": "{\n  \"parts\": [\n    {\n      \"shape\": \"circle\",\n      \"colour\": \"red\",\n      \"place\": \"left\",\n      \"background\": \"black\"\n    },\n    {\n      \"shape\": \"square\",\n      \"colour\": \"green\",\n      \"place\": \"right\",\n      \"background\": \"black\"\n    },\n    {\n      \"shape\": \"triangle\",\n      \"colour\": \"blue\",\n      \"place\": \"right\",\n      \"background\": \"white\"\n    },\n    {\n      \"shape\": \"hexagon\",\n      \"colour\": \"yellow\",\n      \"place\": \"right\",\n      \"background\": \"black\"\n    }\n  ]\n}"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 452, "completion_tokens": 166, "total_tokens": 618, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}}, "timings": {"cache_n": 0, "prompt_n": 452, "prompt_ms": 135.1, "prompt_per_token_ms": 0.299, "prompt_per_second": 3345.7, "predicted_n": 166, "predicted_ms": 223.9, "predicted_per_token_ms": 1.349, "predicted_per_second": 741.4, "read_ms": 125.5, "read_per_second": 3601.6, "decode_windows": 25, "decode_window_tokens": 166, "draft_n": 144, "draft_n_accepted": 142}}

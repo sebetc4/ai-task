@@ -16,7 +16,7 @@ pub struct Entry {
     pub task: String,
     pub model: Option<String>,
     pub inputs: Vec<String>,
-    pub output: String,
+    pub output: Option<String>,
     pub tokens: Option<Tokens>,
     #[serde(rename = "seconds", serialize_with = "seconds_to_the_millisecond")]
     pub time: Duration,
@@ -89,7 +89,7 @@ mod tests {
             task: "image".to_owned(),
             model: Some("flux-3-image-klein".to_owned()),
             inputs: vec!["/library/briefs/cover.md".to_owned()],
-            output: "/library/images/cover.png".to_owned(),
+            output: Some("/library/images/cover.png".to_owned()),
             tokens: None,
             time: Duration::from_millis(19_240),
             swap: Some(true),
@@ -170,7 +170,7 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let dir = state.path().join("ai-task");
         let odd = Entry {
-            output: "/library/images/a\nb.png".to_owned(),
+            output: Some("/library/images/a\nb.png".to_owned()),
             ..done()
         };
 

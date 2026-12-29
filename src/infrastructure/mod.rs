@@ -1,12 +1,14 @@
 pub mod base64;
 #[cfg(test)]
 mod captures;
+pub mod chat;
 pub mod config_file;
 pub mod deadline;
 pub mod embedding_files;
 pub mod files;
 pub mod gateway;
 pub mod http;
+mod json_lines;
 pub mod key_file;
 pub mod llama_server;
 pub mod llama_swap;
@@ -16,4 +18,5 @@ pub mod record;
 pub mod sd_server;
 pub mod sockets;
 pub mod state;
+pub mod text_files;
 pub mod xdg;

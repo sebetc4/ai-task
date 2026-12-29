@@ -8,13 +8,28 @@ use crate::domain::embedding::Profile;
 pub struct Model {
     pub id: String,
     pub capabilities: BTreeSet<String>,
-    pub unloaded: bool,
+    /// As the gateway tells it, such as `loaded`; a model a peer serves has none.
+    pub status: Option<String>,
+    /// In tokens.
+    pub window: Option<u64>,
     pub embedding: Option<Profile>,
+}
+
+impl Model {
+    pub fn unloaded(&self) -> bool {
+        self.status.as_deref() == Some("unloaded")
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tokens {
+    pub prompt: u64,
+    pub completion: u64,
 }
 
 pub fn choose<'a>(
     task: &str,
-    capability: &str,
+    capabilities: &[&str],
     setting: Option<&str>,
     serves: &'a [Model],
 ) -> Result<&'a Model> {
@@ -33,17 +48,22 @@ pub fn choose<'a>(
     }
     let candidates: Vec<&Model> = serves
         .iter()
-        .filter(|model| model.capabilities.contains(capability))
+        .filter(|model| {
+            capabilities
+                .iter()
+                .all(|capability| model.capabilities.contains(*capability))
+        })
         .collect();
+    let needed = format!("`{}`", capabilities.join("` and `"));
     match candidates.as_slice() {
         [model] => Ok(model),
         [] => bail!(
-            "no model the gateway serves declares `{capability}`, which the {task} task needs: \
+            "no model the gateway serves declares {needed}, which the {task} task needs: \
              set `models.{task}` in the configuration to the one it runs on, among {}",
             names(serves.iter())
         ),
         several => bail!(
-            "{} models declare `{capability}`, which the {task} task needs: {}; set \
+            "{} models declare {needed}, which the {task} task needs: {}; set \
              `models.{task}` in the configuration to the one it runs on",
             several.len(),
             names(several.iter().copied())
@@ -109,7 +129,7 @@ mod tests {
     fn err(setting: Option<&str>, capability: &str, serves: &[Model]) -> String {
         format!(
             "{:#}",
-            choose("image", capability, setting, serves).unwrap_err()
+            choose("image", &[capability], setting, serves).unwrap_err()
         )
     }
 
@@ -118,7 +138,12 @@ mod tests {
         let serves = served();
 
         assert_eq!(
-            id_of(choose("image", "image_generation", Some("flux"), &serves)),
+            id_of(choose(
+                "image",
+                &["image_generation"],
+                Some("flux"),
+                &serves
+            )),
             Some("flux")
         );
     }
@@ -128,7 +153,12 @@ mod tests {
         let serves = served();
 
         assert_eq!(
-            id_of(choose("image", "image_generation", Some("chat"), &serves)),
+            id_of(choose(
+                "image",
+                &["image_generation"],
+                Some("chat"),
+                &serves
+            )),
             Some("chat")
         );
     }
@@ -148,11 +178,11 @@ mod tests {
         let serves = served();
 
         assert_eq!(
-            id_of(choose("image", "image_generation", None, &serves)),
+            id_of(choose("image", &["image_generation"], None, &serves)),
             Some("flux")
         );
         assert_eq!(
-            id_of(choose("image", "audio_transcriptions", None, &serves)),
+            id_of(choose("image", &["audio_transcriptions"], None, &serves)),
             Some("whisper")
         );
     }
@@ -177,6 +207,42 @@ mod tests {
         assert!(err.contains("`tts`") && err.contains("`tts-q8`"), "{err}");
         for id in ["chat", "flux", "whisper"] {
             assert!(!err.contains(&format!("`{id}`")), "{id}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_task_that_needs_two_capabilities_runs_on_the_one_model_declaring_both() {
+        let mut serves = served();
+        serves.push(model("text-alone", &["function_calling"]));
+        let needs = ["function_calling", "vision"];
+
+        assert_eq!(id_of(choose("text", &needs, None, &serves)), Some("chat"));
+
+        serves.push(model("chat-2", &needs));
+        let err = format!("{:#}", choose("text", &needs, None, &serves).unwrap_err());
+        assert!(
+            err.contains("2 models declare `function_calling` and `vision`"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("`text-alone`") && !err.contains("`flux`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_model_is_unloaded_only_when_the_gateway_says_so() {
+        for (status, unloaded) in [
+            (Some("unloaded"), true),
+            (Some("loaded"), false),
+            (None, false),
+        ] {
+            let model = Model {
+                status: status.map(str::to_owned),
+                ..Model::default()
+            };
+
+            assert_eq!(model.unloaded(), unloaded, "{status:?}");
         }
     }
 

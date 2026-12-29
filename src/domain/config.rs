@@ -6,7 +6,11 @@ use std::time::Duration;
 /// comes first.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(540);
 
-pub const TASKS: [&str; 2] = [crate::domain::image::TASK, crate::domain::embedding::TASK];
+pub const TASKS: [&str; 3] = [
+    crate::domain::image::TASK,
+    crate::domain::embedding::TASK,
+    crate::domain::text::TASK,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {

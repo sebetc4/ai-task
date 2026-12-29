@@ -24,8 +24,8 @@ A path or a value that is empty or holds a space, a control character, a double 
 and escaped as Rust writes a string, a byte that is no UTF-8 as `\xNN`, so that each word of the line
 reads back.
 
-Errors go to stderr on one line, as `error: …`, with their causes and what to do. No command prints a prompt, a text to
-embed, a model's answer or the key.
+Errors go to stderr on one line, as `error: …`, with their causes and what to do. No command prints a prompt, a
+text, a model's answer or the key.
 
 ### Exit Status
 
@@ -37,8 +37,8 @@ embed, a model's answer or the key.
 
 ### The Record
 
-Each task's run, failed or not, appends one JSON line to `$XDG_STATE_HOME/ai-task/delegations.jsonl`,
-under `~/.local/state` when `XDG_STATE_HOME` is unset or not absolute:
+Each task's run, failed or not, and each request of a [file of requests](#many-requests-in-one-run), appends one
+JSON line to `$XDG_STATE_HOME/ai-task/delegations.jsonl`, under `~/.local/state` when `XDG_STATE_HOME` is unset or not absolute:
 
 ```json
 {"at":"2026-11-29T10:04:05Z","task":"image","model":"flux-3-image-klein","inputs":["/library/briefs/cover.md"],"output":"/library/images/cover.png","tokens":null,"seconds":19.24,"swap":true,"status":0}
@@ -47,9 +47,9 @@ under `~/.local/state` when `XDG_STATE_HOME` is unset or not absolute:
 | Field | Holds |
 |---|---|
 | `at` | The run's start, in UTC |
-| `task` | `image` or `embedding` |
+| `task` | `image`, `text` or `embedding` |
 | `model` | The model chosen |
-| `inputs`, `output` | Absolute paths |
+| `inputs`, `output` | Absolute paths; `output` is `null` when a [file of requests](#many-requests-in-one-run) is refused whole |
 | `tokens` | `{"prompt": …, "completion": …}`, for a task whose answer counts them |
 | `seconds` | The run's time, to the millisecond |
 | `swap` | Whether the request loaded the model |
@@ -73,6 +73,7 @@ allowed = ["~/library"]             # directories allowed beside the working dir
 
 [models]
 image = "flux"                      # the model of a task, by the task's name
+text = "writer"
 embedding = "embedder"
 ```
 
@@ -80,7 +81,8 @@ embedding = "embedder"
 - A key ai-task does not know, a task it does not hold under `models` and a value of the wrong kind are
   refused with their line, so that a misspelt key is never left unread.
 - `gateway.timeout` bounds the whole of a run's wait: the manager, the gateway's start, the connections, a
-  model's load, another client's request before its own. Its default lets ai-task's own error come before
+  model's load, another client's request before its own. In a [file of requests](#many-requests-in-one-run), it
+  bounds each request. Its default lets ai-task's own error come before
   the ten minutes an agent's shell may allow a command.
 
 ### The Model A Task Runs On
@@ -91,9 +93,10 @@ declares. With neither, it is the one model that declares the task's capability 
 | Task | Capability |
 |---|---|
 | `image` | `image_generation` |
+| `text` | `function_calling`, and `vision` when a request holds an image |
 | `embedding` | `embeddings` |
 
-When no model declares it, or several do, the run is refused with the models to choose from and the setting
+[`ai-task models`](#models) lists what each model declares. When none declares what the task needs, or several do, the run is refused with the models to choose from and the setting
 to add. A model named and not served is refused with those the gateway serves.
 
 ## The Gateway
@@ -133,11 +136,13 @@ document contradicts, is refused.
 
 ### What The Gateway Serves
 
-ai-task asks llama-swap for `/v1/models`, `/running`, `/v1/images/generations`, `/v1/embeddings` and
-`/upstream/<model>/tokenize`, all with the one key. Beside its capability, a model needs:
+ai-task asks llama-swap for `/v1/models`, `/running`, `/v1/images/generations`, `/v1/chat/completions`,
+`/v1/embeddings` and `/upstream/<model>/tokenize`, all with the one key. Beside its capability, a model needs:
 
 - **For an image**: a `cmd`, in `/running`, that names each of the model's files by the path sd-server gives
   in its answer.
+- **For a text**: an answer that names the model and says why it ended, `finish_reason`. A `cmd`, in `/running`,
+  gives the answer its [identity](#text-generate).
 - **For an embedding**, in `/v1/models`: its window, `context_length`, and under
   `meta.llamaswap.embedding`:
 
@@ -218,6 +223,99 @@ The files are named without their folders.
 With the same build and the same files, FLUX.3 Image Klein gives the same PNG byte for byte. A recipe whose
 model the gateway no longer serves is refused: another model would make another image.
 
+## `text generate`
+
+```
+ai-task text generate --instruction <FILE> --text <FILE> [--image <IMAGE>] --out <JSON> [<options>]
+ai-task text generate --instruction <FILE> --requests <JSONL> [<options>]
+
+options: [--schema <JSON>] [--model <MODEL>] [--no-reasoning] [--max-tokens <N>] [--force]
+```
+
+Has a language model answer an instruction on a text, and on an image when there is one, and writes its answer
+to a file.
+
+| Option | Holds |
+|---|---|
+| `--instruction <FILE>` | What to do with the text, in UTF-8, at most 64 KiB |
+| `--text <FILE>` | The text, in UTF-8, at most 1 MiB |
+| `--image <IMAGE>` | A JPEG or a PNG, known by its first bytes, at most 8 MiB |
+| `--out <JSON>` | The answer to write |
+| `--requests <JSONL>` | [Many requests](#many-requests-in-one-run), in place of `--text`, `--image` and `--out` |
+| `--schema <JSON>` | A JSON Schema the answer is held to, its root an object, at most 64 KiB |
+| `--model <MODEL>` | [The model](#the-model-a-task-runs-on) |
+| `--no-reasoning` | Have the model answer at once, without reasoning first |
+| `--max-tokens <N>` | The most tokens an answer may take, its reasoning included; 32,000 by default |
+| `--force` | Replace an answer when its file exists |
+
+The model reads one message: the image, then the text, an empty line and the instruction, as their files hold
+them but for the line breaks at their end. An empty text or instruction is refused.
+
+```json
+{
+  "model": "qwen4-35b-a3b-basalt",
+  "identity": "basalt/v0.11.0 Qwen4-35B-A3B-NVFP4.basalt",
+  "answer": "Coffee and Wet Earth"
+}
+```
+
+`answer` is the model's own text, without its reasoning: under a schema, a JSON document in a string. `identity`
+is the server's build and the model's file, taken from the model's `cmd` in `/running`: the two folders above the
+server's program, a `bin` left out, and the name of the file its `--model` gives. It is `null` when `cmd` lacks one
+of the two, or when another client took the model's place meanwhile.
+
+An answer is written only when it is whole and comes from the model asked. One that is empty, or cut by
+`--max-tokens` or by the end of the model's window, is a failure. A text past the window is refused by the model,
+with both sizes, and none is cut.
+
+The line gives the tokens read and written:
+
+```
+answer.json model=qwen4-35b-a3b-basalt tokens=1084+508 time=1.5s
+```
+
+### The Schema
+
+The model's server holds the answer to the schema as it writes it, its fields in the schema's order. ai-task
+checks that the file is a JSON object and sends it as it is. A schema the server cannot read is refused with the
+server's message.
+
+A server may leave out a keyword it does not hold, and say nothing: Basalt v0.11.0 leaves out `uniqueItems`,
+`not` and a lookahead in a `pattern`. Check the answer against the schema where one of them matters.
+
+### Many Requests In One Run
+
+`--requests` names a file of one JSON object a line, each a request with the paths of its text, of its image when
+it has one, and of its answer:
+
+```json
+{"text": "reports/march.md", "image": "charts/march.png", "out": "answers/march.json"}
+{"text": "reports/april.md", "out": "answers/april.json"}
+```
+
+The instruction, the schema and the options are the same for all, and so is the model. The file holds at most
+1 MiB. It is refused before any request, by the line's number, for a line that is no such object, another field
+or an `out` given twice, and when an `out` is a file the run reads.
+
+The requests go one at a time, in the file's order, and each answer is written as it comes. One that fails is told
+on stderr by its line, and the next one goes:
+
+```
+error: line 2: the input reports/april.md does not exist
+```
+
+After three failures in a row for the same cause, such as a refused schema or a model that does not load, the run
+ends and says how many requests were not sent. To go on after a run that ended or was stopped, run it again on the
+requests that have no answer yet: without `--force`, one whose file exists fails.
+
+The line gives the requests answered and failed, and the tokens of those answered:
+
+```
+requests.jsonl model=qwen4-35b-a3b-basalt answered=2 failed=1 tokens=5195+951 time=3.0s
+```
+
+The exit status is 1 as soon as one request failed. When none was answered, there is no line.
+
 ## `text embed`
 
 ```
@@ -265,6 +363,30 @@ The line gives the role, the count of texts, the dimension and the tokens read:
 ```
 vectors.json model=embeddinggemma-2 role=document texts=9 dimension=768 tokens=4180 time=15.3s
 ```
+
+## `models`
+
+```
+ai-task models [--json]
+```
+
+Lists the models the gateway serves, as it declares them, one a line: the name `--model` takes, the window in
+tokens, the status and the capabilities. `unknown` or `none` stands for what the gateway does not declare.
+
+```
+flux-3-image-klein window=unknown status=unloaded capabilities=image_generation,image_to_image,vision
+qwen4-35b-a3b-basalt window=524288 status=loaded capabilities=function_calling,vision
+```
+
+A model that declares `function_calling` writes text and calls tools; one that declares `vision` reads images. With
+`--json`, it prints one array, `null` standing for what is not declared:
+
+```json
+[{"model": "qwen4-35b-a3b-basalt", "window": 524288, "status": "loaded", "capabilities": ["function_calling", "vision"]}]
+```
+
+It starts the gateway when it is stopped, as a task does, and loads no model. It is no task's run: the record gets no
+line.
 
 ## `gateway stop`
 

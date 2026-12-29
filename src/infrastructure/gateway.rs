@@ -6,15 +6,17 @@ use anyhow::{Context, Result, bail};
 
 use crate::application::embedding::EmbeddingGateway;
 use crate::application::image::ImageGateway;
+use crate::application::text::TextGateway;
 use crate::domain::config::Config;
 use crate::domain::embedding::Embeddings;
 use crate::domain::gateway::{Running, Status, loopback_destination};
 use crate::domain::image::{Made, Request};
 use crate::domain::model::Model;
+use crate::domain::text::{Answer as TextAnswer, Prompt};
 use crate::infrastructure::deadline::{Deadline, seconds};
 use crate::infrastructure::http::{self, Answer, Connection};
 use crate::infrastructure::{
-    key_file, llama_server, llama_swap, manager, sd_server, sockets, state,
+    chat, key_file, llama_server, llama_swap, manager, sd_server, sockets, state,
 };
 
 const MODELS_LIMIT: usize = 1 << 20;
@@ -77,6 +79,11 @@ impl<'a> Gateway<'a> {
                 config.manager.display()
             ),
         }
+    }
+
+    /// Gives the next requests a `gateway.timeout` of their own.
+    pub fn renew_deadline(&mut self) {
+        self.deadline = Deadline::starting_now(self.config.timeout);
     }
 
     pub fn stop(config: &'a Config, state: &Path, rest_wait: Duration) -> Result<bool> {
@@ -282,6 +289,22 @@ impl EmbeddingGateway for Gateway<'_> {
             llama_server::EMBEDDINGS_LIMIT,
         )?;
         llama_server::read_embeddings(&answer, model, inputs.len(), dimension)
+    }
+}
+
+impl TextGateway for Gateway<'_> {
+    fn models(&self) -> Result<Vec<Model>> {
+        Gateway::models(self)
+    }
+
+    fn running(&self) -> Result<Vec<Running>> {
+        Gateway::running(self)
+    }
+
+    fn answer(&self, model: &str, prompt: &Prompt) -> Result<TextAnswer> {
+        let body = chat::body(model, prompt)?;
+        let answer = self.post_until_free(chat::ROUTE, model, &body, chat::ANSWER_LIMIT)?;
+        chat::read_answer(&answer, model, prompt.max_tokens)
     }
 }
 

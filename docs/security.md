@@ -15,11 +15,11 @@ guards, its key and its address, are its manager's.
 | The configuration | The manager's program, the key file's path, the model per task | Read whole, or refused with the line at fault |
 | The gateway's manager | Whether the gateway runs, its address and PID; its start and its stop | Run without a shell, within `gateway.timeout`, its output bounded |
 | The key file | The gateway's key | Read at each request; refused when another account can read it |
-| An input | A prompt, a recipe, texts | A regular file under an allowed directory, bounded in size |
+| An input | A prompt, a recipe, texts, an instruction, an image, a schema, a file of requests | A regular file under an allowed directory, bounded in size |
 | The gateway | The key, and the request built from the inputs | A loopback address, listened on by the gateway's own process; a fixed set of routes; no redirect followed |
 | The gateway's answer | The model's output | Bounded in time and in size; checked before anything is written |
 | The output | The task's result | Under an allowed directory, written whole; an existing file kept without `--force` |
-| stdout, stderr | The line, the errors | Never a prompt, a text to embed, an answer or the key; a server's message cut to 200 characters, since it may repeat its input; an error on one line, its control characters escaped |
+| stdout, stderr | The line, the errors | Never a prompt, a text, an answer or the key; a server's message cut to 200 characters, since it may repeat its input; an error on one line, its control characters escaped |
 | The record | One line per run | Readable by the user alone; no input, answer or key |
 
 ## The Key
@@ -82,9 +82,10 @@ stopped.
   gateway's state but by loading a model.
 - **What**: the request built from the inputs and the options, from ai-task's own process: no input travels
   on a command line, which every account of the machine can read.
-- **How long**: the manager and every request of a run fit in one budget, `gateway.timeout`.
+- **How long**: the manager and every request of a run fit in one budget, `gateway.timeout`. In a file of requests,
+  each has its own, the first one's holding the manager and the gateway's start.
 - **How often**: once. A failure is told with what to do, since a request sent again could run the same work
-  twice. An embedding or a count that llama-swap itself refuses because the model is busy is the exception:
+  twice. An embedding, a count or a text that llama-swap itself refuses because the model is busy is the exception:
   the model received nothing, and ai-task sends it again after the delay llama-swap gives.
 
 After a timeout during a load, run the command again: the gateway goes on with the load, and the new request
@@ -93,11 +94,12 @@ waits for it.
 ## What ai-task Accepts Back
 
 - **A success by its status alone**: an answer outside 2xx is a failure, told with what to do.
-- **The model asked, and no other**: an embedding's answer must name it. An image's names none: it must give the
+- **The model asked, and no other**: an embedding's answer and a text's must name it. An image's names none: it must give the
   prompt and the seed sent, and files that the model's command line in `/running` names. A count's names none
   either, and only decides whether a text is sent.
-- **The whole result**: one image, or one vector of the published dimension for each text.
-- **A bounded size**: 64 KiB for an answer's head, 128 MiB for an image or vectors.
+- **The whole result**: one image, one vector of the published dimension for each text, or one text that its model
+  ended by itself, which a limit did not cut.
+- **A bounded size**: 64 KiB for an answer's head, 128 MiB for an image or vectors, 16 MiB for a text.
 
 ## What An Agent Reaches Through ai-task
 
@@ -109,9 +111,12 @@ that bind the agent's own reads and writes. It therefore gives an agent its task
 - **No argument of a server's**: sd-server reads its own fields in `<sd_cpp_extra_args>` inside a prompt.
   ai-task writes that tag itself, and refuses a prompt that holds `sd_cpp_extra_args`, in any case.
 - **No folder of the machine in a result**: the PNG is asked without its metadata, which would name the model's files by
-  their paths, and the recipe holds their base names.
+  their paths, and the recipe holds their base names. A text's identity names the two folders above the server's
+  program, its build, and the model's file by its base name.
 - **No prompt and no text in an error**: a file of texts is refused by a line's number, never by its text or its id.
   A refused recipe is told by its model, its route, its size, or the place where it cannot be read.
+- **An answer that is written and nothing else**: ai-task runs nothing a model writes, offers it no tool, and follows no
+  address it gives. A schema goes to the model's server as it is, for that server to read.
 - **The files under the allowed directories alone, hidden ones left out**: `.env`, `.git`, a harness's settings
   and its hooks are neither read into a result nor written over.
 
@@ -122,8 +127,10 @@ that bind the agent's own reads and writes. It therefore gives an agent its task
 - `XDG_CONFIG_HOME` and `HOME` lead to the configuration, which names the manager and the directories: the
   permission rule must allow ai-task alone, not a command that sets a variable before it.
 - An agent can start the gateway and load a model, and so take the place of the model another session uses. It
-  can hold a model that takes one request at a time for as long as a file of 256 KiB takes to embed, or as the
-  steps its recipe asks take to run.
+  can hold a model that takes one request at a time for as long as a file of 256 KiB takes to embed, as the
+  steps its recipe asks take to run, or as a file of requests lasts, which is hours for thousands.
+- A text or an image can hold an instruction of its own, which the model may follow in place of the caller's. An answer
+  is data for whoever reads it, an agent first, never an instruction.
 
 ## Paths
 

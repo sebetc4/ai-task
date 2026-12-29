@@ -16,7 +16,9 @@ cover.png model=flux-3-image-klein seed=1390849818 time=19.6s swap
 | Command | What it does |
 |---|---|
 | [`ai-task image generate`](docs/commands.md#image-generate) | Makes an image from a prompt, or the same image again from its recipe |
+| [`ai-task text generate`](docs/commands.md#text-generate) | Has a language model answer an instruction on a text, and on an image when there is one, for one text or a file of them |
 | [`ai-task text embed`](docs/commands.md#text-embed) | Turns a file of texts into the vectors a search compares |
+| [`ai-task models`](docs/commands.md#models) | Lists the models the gateway serves, with what each can do |
 | [`ai-task gateway stop`](docs/commands.md#gateway-stop) | Stops the gateway, unless a model is at work |
 
 ## What It Works With
@@ -25,7 +27,7 @@ ai-task runs no model and configures none. Two programs on the same machine do, 
 
 | Program | What it does | What ai-task asks of it |
 |---|---|---|
-| The gateway, [llama-swap](https://github.com/mostlygeek/llama-swap) | Serves every model at one address, and loads the one a request names | The work: which models it serves, then the image or the vectors, over HTTP with the gateway's key |
+| The gateway, [llama-swap](https://github.com/mostlygeek/llama-swap) | Serves every model at one address, and loads the one a request names | The work: which models it serves, then the image, the text or the vectors, over HTTP with the gateway's key |
 | The gateway's manager, [ai-ctl](https://github.com/sebetc4/ai-ctl) | Installs llama-swap, writes its configuration and its key, starts it and stops it | The gateway's state, by commands: whether it runs and at which address, its start when a task finds it stopped, its stop |
 
 A task asks ai-ctl where the gateway is, then sends its request to llama-swap itself: no prompt, text or image goes
@@ -38,9 +40,10 @@ through ai-ctl. Another manager can take ai-ctl's place, if it answers
 - ai-ctl, or another manager, and the gateway it runs, on a loopback address of the same machine.
 - A model for each task: behind sd-server, of
   [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), for an image; behind
-  llama-server, of [llama.cpp](https://github.com/ggml-org/llama.cpp), for an embedding.
+  llama-server, of [llama.cpp](https://github.com/ggml-org/llama.cpp), for an embedding; behind a server of
+  `/v1/chat/completions`, such as Basalt, for a text.
 
-This version runs against ai-ctl 0.5.1, llama-swap v286, sd-server `master-1307-0a45f1e` and llama-server v1.2.0; part of
+This version runs against ai-ctl 0.5.1, llama-swap v286, sd-server `master-1307-0a45f1e`, llama-server v1.2.0 and Basalt v0.11.0; part of
 its tests read answers of earlier ones.
 
 ## Installing It

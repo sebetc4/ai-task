@@ -385,6 +385,23 @@ fn the_requests_of_one_gateway_share_one_budget() {
 }
 
 #[test]
+fn a_renewed_deadline_gives_the_next_request_a_whole_budget() {
+    let server = Server::serve(vec![Some(MODELS.to_vec()); 8]);
+    let stub = server.manager();
+
+    let (models, _) = once_the_gateway_is_reached(|budget| {
+        let config = stub.config(budget);
+        let mut gateway = locate(&config).ok()?;
+        std::thread::sleep(budget);
+        gateway.renew_deadline();
+        gateway.models().ok()
+    });
+
+    server.finish();
+    assert!(!models.is_empty());
+}
+
+#[test]
 fn a_run_of_several_requests_asks_the_manager_once() {
     let server = Server::serve(vec![
         Some(MODELS.to_vec()),

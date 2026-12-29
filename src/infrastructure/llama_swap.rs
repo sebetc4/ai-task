@@ -64,7 +64,8 @@ pub fn models(body: &[u8]) -> Result<Vec<Model>> {
         .data
         .into_iter()
         .map(|entry| Model {
-            unloaded: entry.status["value"] == "unloaded",
+            status: entry.status["value"].as_str().map(str::to_owned),
+            window: entry.context_length.as_u64(),
             embedding: entry.embedding(),
             id: entry.id,
             capabilities: entry
@@ -141,6 +142,10 @@ pub fn refusal(answer: &Answer, route: &str, model: Option<&str>, manager: &Path
         (502, false, _) => anyhow!(
             "the backend of {what} ended without an answer (502){said}: {log} says why, and \
              {not_again}, which would load the model again"
+        ),
+        (400..=499, false, _) if said.contains(" context ") => anyhow!(
+            "{what} refused the request ({status}){said}: shorten what it reads or split it, since \
+             ai-task cuts nothing"
         ),
         (400..=499, false, _) => anyhow!("{what} refused the request ({status}){said}"),
         _ => anyhow!("{what} failed ({status}){said}: {log} says why, and {not_again}"),
@@ -281,6 +286,7 @@ mod tests {
         assert!(err.contains("400"), "{err}");
         assert!(err.contains("refused the request"), "{err}");
         assert!(err.contains("fake failure 400"), "{err}");
+        assert!(!err.contains("shorten"), "{err}");
 
         let err = format!(
             "{:#}",
@@ -575,7 +581,7 @@ mod tests {
 
         let err = format!(
             "{:#}",
-            choose("image", "image_generation", None, &served).unwrap_err()
+            choose("image", &["image_generation"], None, &served).unwrap_err()
         );
 
         for id in ["fibo-2.0-dev", "flux-3-image-klein", "qwen-image-2.1"] {
@@ -590,7 +596,7 @@ mod tests {
 
         let chosen = choose(
             "image",
-            "image_generation",
+            &["image_generation"],
             Some("flux-3-image-klein"),
             &served,
         )
@@ -676,7 +682,7 @@ mod tests {
 
         let loaded: Vec<&str> = served
             .iter()
-            .filter(|model| !model.unloaded)
+            .filter(|model| !model.unloaded())
             .map(|model| model.id.as_str())
             .collect();
 
@@ -684,10 +690,35 @@ mod tests {
     }
 
     #[test]
+    fn the_capture_gives_each_models_window_and_status_and_none_where_it_has_none() {
+        let body = answer(include_bytes!("../../tests/fixtures/chat/models.http")).body;
+        let mut list: Value = serde_json::from_slice(&body).unwrap();
+        let peer = list["data"][0].as_object_mut().unwrap();
+        peer.remove("status").unwrap();
+
+        let served = models(&serde_json::to_vec(&list).unwrap()).unwrap();
+
+        let told = |id: &str| {
+            let model = served.iter().find(|model| model.id == id).unwrap();
+            (model.window, model.status.as_deref())
+        };
+        assert_eq!(
+            told("qwen4-35b-a3b-basalt"),
+            (Some(524_288), Some("loaded"))
+        );
+        assert_eq!(told("gemma-4-31b"), (Some(26_624), Some("unloaded")));
+        assert_eq!(told("flux-3-image-klein"), (None, Some("unloaded")));
+        assert_eq!(told("embeddinggemma-2"), (Some(8192), None));
+    }
+
+    #[test]
     fn on_the_capture_an_embedding_without_setting_is_refused_with_the_two_embedding_models() {
         let served = models(&answer(EMBEDDING).body).unwrap();
 
-        let err = format!("{:#}", choose(TASK, CAPABILITY, None, &served).unwrap_err());
+        let err = format!(
+            "{:#}",
+            choose(TASK, &[CAPABILITY], None, &served).unwrap_err()
+        );
 
         assert!(err.contains("`models.embedding`"), "{err}");
         for model in &served {
@@ -704,14 +735,17 @@ mod tests {
     fn on_the_capture_the_embedding_model_named_or_alone_is_chosen() {
         let served = models(&answer(EMBEDDING).body).unwrap();
         for id in EMBEDDING_MODELS {
-            assert_eq!(choose(TASK, CAPABILITY, Some(id), &served).unwrap().id, id);
+            assert_eq!(
+                choose(TASK, &[CAPABILITY], Some(id), &served).unwrap().id,
+                id
+            );
 
             let one: Vec<Model> = served
                 .iter()
                 .filter(|model| model.id == id || !EMBEDDING_MODELS.contains(&model.id.as_str()))
                 .cloned()
                 .collect();
-            assert_eq!(choose(TASK, CAPABILITY, None, &one).unwrap().id, id);
+            assert_eq!(choose(TASK, &[CAPABILITY], None, &one).unwrap().id, id);
         }
     }
 
@@ -720,7 +754,10 @@ mod tests {
         let mut served = models(&answer(EMBEDDING).body).unwrap();
         served.retain(|model| !EMBEDDING_MODELS.contains(&model.id.as_str()));
 
-        let err = format!("{:#}", choose(TASK, CAPABILITY, None, &served).unwrap_err());
+        let err = format!(
+            "{:#}",
+            choose(TASK, &[CAPABILITY], None, &served).unwrap_err()
+        );
 
         assert!(
             err.contains("no model the gateway serves declares"),

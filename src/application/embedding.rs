@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::application::Reached;
 use crate::domain::embedding::{CAPABILITY, Embeddings, Profile, Role, TASK, Text, may_fill};
-use crate::domain::model::{Model, choose};
+use crate::domain::model::{Model, Tokens, choose};
 
 pub trait EmbeddingGateway {
     fn models(&self) -> Result<Vec<Model>>;
@@ -30,7 +30,7 @@ pub fn embed(
     reached: &mut Reached,
 ) -> Result<Embedded> {
     let models = gateway.models()?;
-    let model = choose(TASK, CAPABILITY, setting, &models)?;
+    let model = choose(TASK, &[CAPABILITY], setting, &models)?;
     reached.model = Some(model.id.clone());
     let profile = model.embedding.clone().with_context(|| {
         format!(
@@ -45,15 +45,18 @@ pub fn embed(
         .iter()
         .map(|text| format!("{form}{}", text.text))
         .collect();
-    reached.swap = Some(model.unloaded);
+    reached.swap = Some(model.unloaded());
     refuse_texts_filling_window(gateway, &model.id, profile.window, &inputs)?;
     let embeddings = gateway.embed(&model.id, &inputs, profile.dimension)?;
-    reached.prompt_tokens = Some(embeddings.tokens);
+    reached.tokens = Some(Tokens {
+        prompt: embeddings.tokens,
+        completion: 0,
+    });
     Ok(Embedded {
         model: model.id.clone(),
         profile,
         embeddings,
-        swap: model.unloaded,
+        swap: model.unloaded(),
     })
 }
 
@@ -143,8 +146,9 @@ mod tests {
         let embedder = Model {
             id: "embedder".to_owned(),
             capabilities: ["embeddings".to_owned()].into(),
-            unloaded: true,
+            status: Some("unloaded".to_owned()),
             embedding: Some(profile()),
+            ..Model::default()
         };
         Fake {
             models: vec![chat, embedder],
@@ -190,7 +194,10 @@ mod tests {
                 Reached {
                     model: Some("embedder".to_owned()),
                     swap: Some(true),
-                    prompt_tokens: Some(7),
+                    tokens: Some(Tokens {
+                        prompt: 7,
+                        completion: 0,
+                    }),
                 }
             );
             assert_eq!(
@@ -203,7 +210,7 @@ mod tests {
     #[test]
     fn a_loaded_model_is_no_swap() {
         let mut fake = fake();
-        fake.models[1].unloaded = false;
+        fake.models[1].status = Some("loaded".to_owned());
 
         let (result, reached) = run(&fake, None, Role::Query, &["one"]);
 
@@ -250,7 +257,7 @@ mod tests {
                 .any(|asked| asked.starts_with("embed"))
         );
         assert_eq!(reached.swap, Some(true));
-        assert_eq!(reached.prompt_tokens, None);
+        assert_eq!(reached.tokens, None);
     }
 
     #[test]

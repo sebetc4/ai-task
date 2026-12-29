@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::application::embedding::Embedded;
 use crate::domain::embedding::{Role, TEXTS_LIMIT, Text};
+use crate::infrastructure::json_lines;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,20 +15,21 @@ struct Line {
 }
 
 pub fn read_texts(lines: &[u8]) -> Result<Vec<Text>> {
-    let lines = lines.strip_suffix(b"\n").unwrap_or(lines);
-    if lines.is_empty() {
+    let lines: Vec<Option<Line>> = json_lines::read(lines);
+    let count = lines.len();
+    if count == 0 {
         bail!(
             "it holds no text: write one JSON object a line, `{{\"id\": \"…\", \"text\": \"…\"}}`"
         );
     }
-    let count = lines.split(|byte| *byte == b'\n').count();
     if count > TEXTS_LIMIT {
         bail!("it holds {count} texts, more than the {TEXTS_LIMIT} a run embeds: split it");
     }
     let mut line_of_id = HashMap::new();
     let mut texts = Vec::with_capacity(count);
-    for (number, line) in (1..).zip(lines.split(|byte| *byte == b'\n')) {
-        let Some(Line { id, text }) = read_line(line) else {
+    for (number, line) in (1..).zip(lines) {
+        let line = line.filter(|Line { id, text }| !id.is_empty() && !text.is_empty());
+        let Some(Line { id, text }) = line else {
             bail!(
                 "line {number} is no JSON object holding `id` and `text` alone, two strings that \
                  are not empty"
@@ -39,16 +41,6 @@ pub fn read_texts(lines: &[u8]) -> Result<Vec<Text>> {
         texts.push(Text { id, text });
     }
     Ok(texts)
-}
-
-/// `None` in place of serde's error, which quotes what the line holds.
-fn read_line(line: &[u8]) -> Option<Line> {
-    // serde reads an array into a struct too.
-    if !line.trim_ascii_start().starts_with(b"{") {
-        return None;
-    }
-    let line: Line = serde_json::from_slice(line).ok()?;
-    (!line.id.is_empty() && !line.text.is_empty()).then_some(line)
 }
 
 #[derive(Serialize)]

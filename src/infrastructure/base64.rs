@@ -31,6 +31,24 @@ pub fn decode(text: &[u8], out: &mut impl Write) -> io::Result<()> {
     out.write_all(&bytes)
 }
 
+const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn encode(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let mut padded = [0; 4];
+        padded[1..=group.len()].copy_from_slice(group);
+        let bits = u32::from_be_bytes(padded);
+        for letter in 0..4 {
+            text.push(match letter <= group.len() {
+                true => char::from(LETTERS[(bits >> (18 - 6 * letter) & 63) as usize]),
+                false => '=',
+            });
+        }
+    }
+    text
+}
+
 fn six_bits(letter: u8) -> Option<u8> {
     match letter {
         b'A'..=b'Z' => Some(letter - b'A'),
@@ -53,6 +71,28 @@ mod tests {
     fn decoded(text: &str) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         decode(text.as_bytes(), &mut out).map(|()| out)
+    }
+
+    #[test]
+    fn the_vectors_of_rfc_4648_are_encoded() {
+        for (bytes, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(encode(bytes), text);
+        }
+    }
+
+    #[test]
+    fn every_byte_encoded_is_decoded_back() {
+        let bytes: Vec<u8> = (0..=255).chain((0..=255).rev()).collect();
+
+        assert_eq!(decoded(&encode(&bytes)).unwrap(), bytes);
     }
 
     #[test]

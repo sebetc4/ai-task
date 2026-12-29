@@ -48,15 +48,15 @@ A port is a trait of `application`. It exists only where a use case needs a test
 does I/O; otherwise a use case calls a plain function. A port is named after its role, an adapter after its
 technology.
 
-Each task has its own port on the gateway, `ImageGateway` and `EmbeddingGateway`, and one adapter implements
-them, `infrastructure/gateway.rs`, so that every request goes through the same check, key and budget. The body
-of a request and its answer belong to the module named after the server that reads and writes them:
-`sd_server`, `llama_server`, `llama_swap`.
+Each task has its own port on the gateway, `ImageGateway`, `EmbeddingGateway` and `TextGateway`, and one adapter
+implements them, `infrastructure/gateway.rs`, so that every request goes through the same check, key and budget. The body
+of a request and its answer belong to the module named after the server that reads and writes them, `sd_server`,
+`llama_server` or `llama_swap`, or, for the one form that every server of texts shares, to `chat`.
 
 ## Errors
 
 An error is an `anyhow` one with its context, and says what to do. No `.unwrap()` outside the tests. An error
-never quotes the key, a prompt or a text to embed, but for what a server's own message repeats of it, cut to 200
+never quotes the key, a prompt or a text, but for what a server's own message repeats of it, cut to 200
 characters.
 
 ## HTTP

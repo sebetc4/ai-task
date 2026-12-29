@@ -1,0 +1,8 @@
+HTTP/1.0 400 Bad Request
+Content-Length: 196
+Content-Type: application/json
+Date: Tue, 29 Dec 2026 10:23:18 GMT
+Server: BaseHTTP/0.6 Python/3.13.12
+X-Request-Id: chatcmpl-62788431dbd4475a9419d07f
+
+{"error": {"type": "invalid_request_error", "message": "request exceeds the context window: prompt (526311 tokens) leaves no room to answer in the context (524288); requests are never truncated"}}

@@ -86,6 +86,28 @@ From sd-server `master-1098-b521db4` behind llama-swap v277:
 | `image/models.http` | `GET /v1/models`, 200, without `Content-Length`: its body runs to the connection's close |
 | `image/generations-empty-prompt.http` | `POST /v1/images/generations` with an empty prompt: 400, `prompt required` |
 
+## Text Generation
+
+From Basalt v0.11.0 running Qwen4 35B behind llama-swap v286, the texts being samples and the image one drawn for the
+test:
+
+| Fixture | Captured from |
+|---|---|
+| `chat/reasoning.http` | `POST /v1/chat/completions` with a text and an instruction: 200, the reasoning apart in `reasoning_content` |
+| `chat/image-and-schema.http` | The same with an image, a JSON Schema and `reasoning_effort` `none`: 200, a JSON document in `content` |
+| `chat/bound.http` | The same route, `max_tokens` 16: 200, `finish_reason` `length` |
+| `chat/schema-refused.http` | A schema whose type does not exist: 400 |
+| `chat/image-refused.http` | An image that is a text: 400 |
+| `chat/past-window.http` | A prompt longer than the window: 400, with both sizes |
+| `chat/models.http` | `GET /v1/models`, 200: twenty-five models, four of which write text, three of these reading images |
+| `chat/running.http` | `GET /running`, 200: an embedding model and Qwen4 35B, both `ready`; the machine's folders replaced as for an image |
+
+From Basalt v0.10.0 behind the same gateway:
+
+| Fixture | Captured from |
+|---|---|
+| `chat/reasoning-left.json` | `POST /v1/chat/completions`, the body: 200, the end of the reasoning left in `content`, a first copy of the answer then `</think>`; the reasoning and the two copies shortened to a sample |
+
 ## Text Embedding
 
 From llama-server v1.2.0 on the CPU, behind llama-swap v286. The texts are samples:

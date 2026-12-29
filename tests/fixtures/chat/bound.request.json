@@ -1,0 +1,1 @@
+{"model": "qwen4-35b-a3b-basalt", "messages": [{"role": "user", "content": "The kettle whistled at six, before anyone was up. By the time the rain began, the whole house smelled of coffee and wet earth.\n\nContinue this note."}], "max_tokens": 16, "reasoning_effort": "none"}

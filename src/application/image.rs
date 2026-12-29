@@ -39,7 +39,7 @@ pub fn generate<G: ImageGateway>(
 ) -> Result<Generated<G::Answer>> {
     let models = gateway.models()?;
     let model = match pick {
-        Pick::Setting(setting) => choose(TASK, CAPABILITY, setting, &models)?,
+        Pick::Setting(setting) => choose(TASK, &[CAPABILITY], setting, &models)?,
         Pick::Recipe(model) => still_served(model, &models)?,
     }
     .id
@@ -221,7 +221,7 @@ mod tests {
             Reached {
                 model: Some("flux".to_owned()),
                 swap: Some(true),
-                prompt_tokens: None,
+                tokens: None,
             }
         );
         assert_eq!(

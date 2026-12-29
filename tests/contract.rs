@@ -157,7 +157,7 @@ fn the_image_task_chooses_among_the_models_declaring_its_capability() {
         .filter(|model| model.capabilities.contains(IMAGE))
         .map(|model| model.id.as_str())
         .collect();
-    match choose("image", IMAGE, None, &models) {
+    match choose("image", &[IMAGE], None, &models) {
         Ok(chosen) => assert_eq!([chosen.id.as_str()], declaring.as_slice()),
         Err(err) => {
             let err = format!("{err:#}");
@@ -172,6 +172,6 @@ fn the_image_task_chooses_among_the_models_declaring_its_capability() {
         }
     }
     for id in declaring {
-        assert_eq!(choose("image", IMAGE, Some(id), &models).unwrap().id, id);
+        assert_eq!(choose("image", &[IMAGE], Some(id), &models).unwrap().id, id);
     }
 }

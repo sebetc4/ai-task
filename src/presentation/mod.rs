@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -5,9 +6,11 @@ use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
 
 use crate::domain::embedding::Role;
 use crate::domain::image::Size;
+use crate::domain::model::{Model, Tokens};
 
 const FAILURE: u8 = 1;
 
@@ -20,7 +23,9 @@ const ABOUT: &str =
 pub enum Parsed {
     Exit(u8),
     Generate(Generate),
+    GenerateText(GenerateText),
     Embed(Embed),
+    Models(ListModels),
     StopGateway,
 }
 
@@ -56,6 +61,43 @@ pub struct Generate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct GenerateText {
+    /// The file saying what to do with the text, at most 64 KiB; the model reads it after the text
+    #[arg(long, value_name = "FILE")]
+    pub instruction: PathBuf,
+    /// The text, at most 1 MiB
+    #[arg(long, value_name = "FILE", required_unless_present = "requests")]
+    pub text: Option<PathBuf>,
+    /// A JPEG or a PNG the model sees beside the text, at most 8 MiB
+    #[arg(long, value_name = "IMAGE")]
+    pub image: Option<PathBuf>,
+    /// The JSON to write: the answer, with the model and the build that gave it
+    #[arg(long, value_name = "JSON", required_unless_present = "requests")]
+    pub out: Option<PathBuf>,
+    /// Many requests in one run, in place of `--text`, `--image` and `--out`: one JSON object a
+    /// line, {"text": "…", "image": "…", "out": "…"}, `image` left out when there is none, at most
+    /// 1 MiB
+    #[arg(long, value_name = "JSONL", conflicts_with_all = ["text", "image", "out"])]
+    pub requests: Option<PathBuf>,
+    /// A JSON Schema the answer is held to, its root an object, at most 64 KiB
+    #[arg(long, value_name = "JSON")]
+    pub schema: Option<PathBuf>,
+    /// The model, among those the gateway serves [default: `models.text` in the configuration, or
+    /// the one model declaring `function_calling`, and `vision` for an image]
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// Have the model answer at once, without reasoning first
+    #[arg(long)]
+    pub no_reasoning: bool,
+    /// The most tokens an answer may take, its reasoning included; one that needs more fails
+    #[arg(long, value_name = "N", default_value_t = 32_000, value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_tokens: u32,
+    /// Replace an answer when its file exists
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct Embed {
     /// The texts: one JSON object a line, {"id": "…", "text": "…"}, at most 256 KiB and 1024 texts
     #[arg(long, value_name = "JSONL")]
@@ -74,6 +116,13 @@ pub struct Embed {
     /// Replace the vectors when their file exists
     #[arg(long)]
     pub force: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Args)]
+pub struct ListModels {
+    /// Print one JSON array in place of a line a model
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Parser)]
@@ -103,6 +152,9 @@ enum Command {
         #[command(subcommand)]
         task: TextTask,
     },
+    /// Lists the models the gateway serves: the name `--model` takes, the window in tokens, whether
+    /// it is loaded and what it declares it can do, such as `vision` for a model that reads images
+    Models(ListModels),
     /// The gateway, which each task starts by itself
     #[command(disable_help_subcommand = true, arg_required_else_help = false)]
     Gateway {
@@ -126,6 +178,8 @@ enum ImageTask {
 
 #[derive(Subcommand)]
 enum TextTask {
+    /// Has a model answer an instruction on a text, and on an image when there is one
+    Generate(GenerateText),
     /// Turns texts into vectors that a search compares, a document's with a query's
     Embed(Embed),
 }
@@ -146,9 +200,11 @@ pub fn parse(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> P
             Command::Image {
                 task: ImageTask::Generate(generate),
             } => Parsed::Generate(generate),
-            Command::Text {
-                task: TextTask::Embed(embed),
-            } => Parsed::Embed(embed),
+            Command::Text { task } => match task {
+                TextTask::Generate(generate) => Parsed::GenerateText(generate),
+                TextTask::Embed(embed) => Parsed::Embed(embed),
+            },
+            Command::Models(list) => Parsed::Models(list),
             Command::Gateway {
                 command: GatewayCommand::Stop,
             } => Parsed::StopGateway,
@@ -194,6 +250,10 @@ pub fn run_line(done: &Done) -> String {
     line
 }
 
+pub fn tokens(tokens: Tokens) -> String {
+    format!("{}+{}", tokens.prompt, tokens.completion)
+}
+
 fn as_one_word(text: &str) -> String {
     let breaks = |c: char| c.is_whitespace() || c.is_control() || c == '"' || c == '\\';
     if text.is_empty() || text.chars().any(breaks) {
@@ -201,6 +261,50 @@ fn as_one_word(text: &str) -> String {
     } else {
         text.to_owned()
     }
+}
+
+pub fn models_lines(models: &[Model], json: bool) -> anyhow::Result<String> {
+    if json {
+        let listed: Vec<Listed> = models.iter().map(Listed::from).collect();
+        return Ok(serde_json::to_string(&listed)?);
+    }
+    let lines: Vec<String> = models.iter().map(model_line).collect();
+    Ok(lines.join("\n"))
+}
+
+#[derive(Serialize)]
+struct Listed<'a> {
+    model: &'a str,
+    window: Option<u64>,
+    status: Option<&'a str>,
+    capabilities: &'a BTreeSet<String>,
+}
+
+impl<'a> From<&'a Model> for Listed<'a> {
+    fn from(model: &'a Model) -> Listed<'a> {
+        Listed {
+            model: &model.id,
+            window: model.window,
+            status: model.status.as_deref(),
+            capabilities: &model.capabilities,
+        }
+    }
+}
+
+fn model_line(model: &Model) -> String {
+    let capabilities: Vec<&str> = model.capabilities.iter().map(String::as_str).collect();
+    let capabilities = match capabilities.is_empty() {
+        true => "none".to_owned(),
+        false => capabilities.join(","),
+    };
+    let window = model.window.map(|window| window.to_string());
+    format!(
+        "{} window={} status={} capabilities={}",
+        as_one_word(&model.id),
+        window.as_deref().unwrap_or("unknown"),
+        as_one_word(model.status.as_deref().unwrap_or("unknown")),
+        as_one_word(&capabilities)
+    )
 }
 
 pub fn stop_line(ran: bool) -> String {
@@ -214,11 +318,13 @@ pub fn stop_line(ran: bool) -> String {
 pub fn finish(line: anyhow::Result<String>, out: &mut impl Write, err: &mut impl Write) -> u8 {
     match line {
         Ok(line) => print(&line, out, err),
-        Err(cause) => {
-            let _ = writeln!(err, "error: {}", without_controls(&format!("{cause:#}")));
-            FAILURE
-        }
+        Err(cause) => fail(&cause, err),
     }
+}
+
+pub fn fail(cause: &anyhow::Error, err: &mut impl Write) -> u8 {
+    let _ = writeln!(err, "error: {}", without_controls(&format!("{cause:#}")));
+    FAILURE
 }
 
 /// A server, a recipe or the manager may give an error a terminal's own commands.

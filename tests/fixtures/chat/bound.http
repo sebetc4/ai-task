@@ -1,0 +1,8 @@
+HTTP/1.0 200 OK
+Content-Length: 828
+Content-Type: application/json
+Date: Tue, 29 Dec 2026 14:54:01 GMT
+Server: BaseHTTP/0.6 Python/3.13.12
+X-Request-Id: chatcmpl-2c976d0321d44d918c204739
+
+{"id": "chatcmpl-2c976d0321d44d918c204739", "object": "chat.completion", "created": 1798556041, "model": "qwen4-35b-a3b-basalt", "choices": [{"index": 0, "message": {"role": "assistant", "content": "The kettle whistled at six, before anyone was up. By the time"}, "finish_reason": "length"}], "usage": {"prompt_tokens": 58, "completion_tokens": 16, "total_tokens": 74, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}}, "timings": {"cache_n": 0, "prompt_n": 58, "prompt_ms": 100.6, "prompt_per_token_ms": 1.734, "prompt_per_second": 576.5, "predicted_n": 16, "predicted_ms": 36.2, "predicted_per_token_ms": 2.263, "predicted_per_second": 442.0, "read_ms": 50.1, "read_per_second": 1157.7, "decode_windows": 4, "decode_window_tokens": 16, "draft_n": 18, "draft_n_accepted": 18}}

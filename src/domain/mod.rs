@@ -3,3 +3,4 @@ pub mod embedding;
 pub mod gateway;
 pub mod image;
 pub mod model;
+pub mod text;
