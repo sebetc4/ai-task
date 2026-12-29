@@ -1,0 +1,9 @@
+0 -> /dev/null
+1 -> <log>
+12 -> anon_inode:[pidfd]
+14 -> socket:[6275204]
+2 -> <log>
+3 -> <cgroup>
+4 -> pipe:[6287119]
+5 -> anon_inode:[eventpoll]
+6 -> anon_inode:[eventfd]

@@ -1,0 +1,21 @@
+{
+  "gateway": null,
+  "gpu": {
+    "usable_mib": 24043,
+    "used_mib": 19770
+  },
+  "leftovers": [
+    {
+      "mib": 19748,
+      "name": "llama-server",
+      "pid": 4055734
+    }
+  ],
+  "ram": {
+    "available_mib": 28532,
+    "earlyoom": "acts",
+    "models": [],
+    "reserve_mib": 8192
+  },
+  "running": false
+}

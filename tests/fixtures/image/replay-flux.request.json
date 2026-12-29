@@ -1,0 +1,1 @@
+{"model":"flux-3-image-klein","prompt":"A red apple on a white plate, studio photograph<sd_cpp_extra_args>{\"seed\":7,\"embed_image_metadata\":false,\"sample_params\":{\"sample_steps\":16}}</sd_cpp_extra_args>","size":"256x256","response_format":"b64_json"}

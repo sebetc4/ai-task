@@ -1,0 +1,81 @@
+{
+  "healthy": false,
+  "sections": [
+    {
+      "checks": [
+        {
+          "detail": "29207 MiB available",
+          "name": "Available RAM",
+          "remedy": null,
+          "status": "ok"
+        },
+        {
+          "detail": "8192 MiB kept for the rest of the machine, and every model declares its RAM",
+          "name": "RAM guard",
+          "remedy": null,
+          "status": "ok"
+        },
+        {
+          "detail": "answers",
+          "name": "User's systemd",
+          "remedy": null,
+          "status": "ok"
+        },
+        {
+          "detail": "stops a program at 6400 MiB available at the most, whatever the swap",
+          "name": "earlyoom",
+          "remedy": null,
+          "status": "ok"
+        }
+      ],
+      "name": "RAM"
+    },
+    {
+      "checks": [
+        {
+          "detail": "v286, the release this <manager> pins",
+          "name": "llama-swap",
+          "remedy": null,
+          "status": "ok"
+        },
+        {
+          "detail": "24 models, on 127.0.0.1:8080",
+          "name": "Gateway configuration",
+          "remedy": null,
+          "status": "ok"
+        },
+        {
+          "detail": "none a model's server applies",
+          "name": "llama.cpp's config.ini",
+          "remedy": null,
+          "status": "ok"
+        },
+        {
+          "detail": "stopped; `<manager> up` starts it",
+          "name": "Gateway",
+          "remedy": null,
+          "status": "ok"
+        },
+        {
+          "detail": "127.0.0.1:8080 free",
+          "name": "Gateway address",
+          "remedy": null,
+          "status": "ok"
+        },
+        {
+          "detail": "left by an earlier gateway: PID 4055734 (llama-server, 19748 MiB); `<manager> up` refuses to start until they are gone",
+          "name": "Leftovers",
+          "remedy": "kill 4055734   # <manager> never stops a backend itself",
+          "status": "fail"
+        }
+      ],
+      "name": "Gateway"
+    }
+  ],
+  "summary": {
+    "fail": 1,
+    "ok": 56,
+    "skip": 0,
+    "warn": 0
+  }
+}

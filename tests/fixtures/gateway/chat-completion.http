@@ -1,0 +1,7 @@
+HTTP/1.0 200 OK
+Content-Length: 612
+Content-Type: application/json; charset=utf-8
+Server: llama.cpp
+Date: Sat, 28 Nov 2026 19:44:17 GMT
+
+{"choices":[{"finish_reason":"length","index":0,"message":{"role":"assistant","content":"","reasoning_content":"The"}}],"created":1795895057,"model":"qwen3.8-27b","system_fingerprint":"b12359-b1b770d90","object":"chat.completion","usage":{"completion_tokens":1,"prompt_tokens":25,"total_tokens":26,"prompt_tokens_details":{"cached_tokens":0}},"id":"chatcmpl-6CHSdOoW5vY8fPUfpP2awSuECx1KOOnD","timings":{"cache_n":0,"prompt_n":25,"prompt_ms":241.628,"prompt_per_token_ms":9.66512,"prompt_per_second":103.46483023490656,"predicted_n":1,"predicted_ms":0.001,"predicted_per_token_ms":0.0,"predicted_per_second":0.0}}

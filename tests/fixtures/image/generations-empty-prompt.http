@@ -1,0 +1,6 @@
+HTTP/1.0 400 Bad Request
+Content-Length: 27
+Content-Type: application/json
+Date: Sun, 29 Nov 2026 15:50:52 GMT
+
+{"error":"prompt required"}

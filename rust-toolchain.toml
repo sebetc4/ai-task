@@ -1,0 +1,5 @@
+# The one toolchain that checks and builds ai-task, here and in the release's workflow (docs/development.md).
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

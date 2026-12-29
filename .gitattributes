@@ -1,0 +1,2 @@
+# The gateway's answers, captured with their CRLF line ends, are kept byte for byte.
+tests/fixtures/**/*.http -text

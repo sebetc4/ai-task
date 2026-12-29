@@ -1,0 +1,6 @@
+HTTP/1.0 200 OK
+Content-Type: application/json
+Date: Sat, 28 Nov 2026 19:29:24 GMT
+Content-Length: 1017
+
+{"data":[{"id":"crash","object":"model","created":1795894164,"owned_by":"llama-swap","architecture":{"input_modalities":["text"],"modality":"text-\u003etext","output_modalities":["text"]},"meta":{"llamaswap":{"type":"model"}},"status":{"value":"unloaded"}},{"id":"fake","object":"model","created":1795894164,"owned_by":"llama-swap","architecture":{"input_modalities":["text"],"modality":"text-\u003etext","output_modalities":["text"]},"meta":{"llamaswap":{"type":"model"}},"status":{"value":"unloaded"}},{"id":"never","object":"model","created":1795894164,"owned_by":"llama-swap","architecture":{"input_modalities":["text"],"modality":"text-\u003etext","output_modalities":["text"]},"meta":{"llamaswap":{"type":"model"}},"status":{"value":"unloaded"}},{"id":"slow","object":"model","created":1795894164,"owned_by":"llama-swap","architecture":{"input_modalities":["text"],"modality":"text-\u003etext","output_modalities":["text"]},"meta":{"llamaswap":{"type":"model"}},"status":{"value":"unloaded"}}],"object":"list"}

@@ -1,0 +1,6 @@
+HTTP/1.0 200 OK
+Content-Type: application/json
+Date: Sun, 27 Dec 2026 18:32:12 GMT
+Content-Length: 1156
+
+{"running":[{"model":"embeddinggemma-2","state":"ready","cmd":"<bin>/manager guard --model embeddinggemma-2 --ram-mib 1400 --reserve-mib 8192 --llama-cpp --\n<builds>/llama.cpp/v1.2.0/llama-server\n--host 127.0.0.1\n--port 5800\n--alias embeddinggemma-2\n--metrics\n--model <models>/embedding/embeddinggemma-2/embeddinggemma-2-Q8_0.gguf\n--ctx-size 8192\n--embeddings\n--device none\n--n-gpu-layers 0\n--batch-size 8192\n--ubatch-size 8192\n--parallel 1\n","proxy":"http://127.0.0.1:5800","ttl":0,"name":"","description":""},{"model":"flux-3-image-klein","state":"ready","cmd":"<bin>/manager guard --model flux-3-image-klein --ram-mib 19559 --reserve-mib 8192 --\n<builds>/stable-diffusion.cpp/master-1307-0a45f1e/sd-server\n--listen-ip 127.0.0.1\n--listen-port 5804\n--eager-load\n--api-key-file <state>/api-key\n--diffusion-model <models>/image/flux-3-image-klein/model.safetensors\n--llm <models>/image/flux-3-image-klein/Qwen3VL-4B-Instruct-F16.gguf\n--vae <models>/image/flux-3-image-klein/ae.safetensors\n--cfg-scale 1\n--offload-to-cpu\n--sampling-method euler\n--steps 16\n","proxy":"http://127.0.0.1:5804","ttl":1800,"name":"","description":""}]}

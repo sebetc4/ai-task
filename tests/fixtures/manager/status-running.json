@@ -1,0 +1,19 @@
+{
+  "gateway": {
+    "configuration": {
+      "reason": null,
+      "state": "current"
+    },
+    "gpu_mib": 0,
+    "listen": "127.0.0.1:8080",
+    "models": [],
+    "pid": 3026875,
+    "url": "http://127.0.0.1:8080"
+  },
+  "gpu": {
+    "usable_mib": 24043,
+    "used_mib": 14
+  },
+  "leftovers": [],
+  "running": true
+}

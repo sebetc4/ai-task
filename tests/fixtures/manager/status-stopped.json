@@ -1,0 +1,9 @@
+{
+  "gateway": null,
+  "gpu": {
+    "usable_mib": 24043,
+    "used_mib": 14
+  },
+  "leftovers": [],
+  "running": false
+}
