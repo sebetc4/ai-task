@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
@@ -19,14 +19,15 @@ use ai_task::domain::config::Config;
 use ai_task::domain::embedding;
 use ai_task::domain::image::{self, Request};
 use ai_task::domain::model::{Tokens, choose};
+use ai_task::domain::queue::Level;
 use ai_task::domain::session;
 use ai_task::domain::text::{self, Image, OneRequestFailed, Prompt};
 use ai_task::infrastructure::deadline::Deadline;
 use ai_task::infrastructure::files::{Allowed, Output, read_input, refuse_inputs_as_outputs};
 use ai_task::infrastructure::gateway::{Gateway, REST_WAIT};
-use ai_task::infrastructure::place::{Holder, SessionPlace, Share};
+use ai_task::infrastructure::queue::{self, Asking, TaskTurns, Ticket};
 use ai_task::infrastructure::record;
-use ai_task::infrastructure::relay::{Relay, random_hexadecimal};
+use ai_task::infrastructure::relay::{HOLD, Relay};
 use ai_task::infrastructure::text_files::{self, Request as TextRequest};
 use ai_task::infrastructure::{
     base64, config_file, embedding_files, recipe, sd_server, signals, state,
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
         ),
         Parsed::Run(command) => lead_session(&command, &mut err),
         Parsed::Models(list) => presentation::finish(list_models(list.json), &mut out, &mut err),
+        Parsed::Queue(list) => presentation::finish(list_queue(list.json), &mut out, &mut err),
         Parsed::StopGateway => presentation::finish(stop_gateway(), &mut out, &mut err),
     };
     ExitCode::from(status)
@@ -123,6 +125,7 @@ impl Attempt {
                 .map(|Tokens { prompt, completion }| record::Tokens { prompt, completion }),
             time: self.start.elapsed(),
             swap: self.reached.swap,
+            waited: self.reached.waited,
             status,
             session: self.session,
         };
@@ -146,11 +149,30 @@ fn session_it_is_in() -> Option<String> {
     var(SESSION_NUMBER)?.into_string().ok()
 }
 
-fn share(gateway: &Gateway) -> Share {
-    Share {
-        dir: state::dir(var),
-        inside: session_it_is_in(),
-        deadline: gateway.deadline(),
+/// At the level asked, else at that of the session it is started in, else at the command's own.
+fn turns<'a>(
+    gateway: &'a Gateway<'a>,
+    task: &'static str,
+    priority: Option<Level>,
+    usual_level: Level,
+    out: &Path,
+) -> TaskTurns<'a> {
+    let dir = state::dir(var).ok();
+    let inside = session_it_is_in();
+    let session = dir
+        .as_ref()
+        .zip(inside.as_ref())
+        .and_then(|(dir, number)| queue::session(dir, number));
+    let level = priority.or(session.map(|session| session.level));
+    TaskTurns {
+        dir,
+        asking: Asking {
+            task,
+            level: level.unwrap_or(usual_level),
+            label: Some(absolute(out)),
+            inside,
+        },
+        gateway,
     }
 }
 
@@ -164,6 +186,10 @@ fn list_models(json: bool) -> Result<String> {
     let (config, _) = configuration()?;
     let models = Gateway::locate_or_start(&config, || state::dir(var))?.models()?;
     presentation::models_lines(&models, json)
+}
+
+fn list_queue(json: bool) -> Result<String> {
+    presentation::queue_lines(&queue::read(&state::dir(var)?), SystemTime::now(), json)
 }
 
 fn stop_gateway() -> Result<String> {
@@ -213,7 +239,9 @@ fn make_image(command: &Generate, start: Instant, reached: &mut Reached) -> Resu
         ),
     };
     let gateway = Gateway::locate_or_start(&config, || state::dir(var))?;
-    let generated = generate(&gateway, &share(&gateway), pick, &request, reached)?;
+    let level = Level::Normal;
+    let turns = turns(&gateway, image::TASK, command.priority, level, &command.out);
+    let generated = generate(&gateway, &turns, pick, &request, reached)?;
     let answer = &generated.answer;
     image_out.write_with(|file| base64::decode(answer.png_base64.as_bytes(), file))?;
     let recipe = recipe::to_json(&generated.model, generated.build.as_deref(), &answer.info)?;
@@ -229,6 +257,7 @@ fn make_image(command: &Generate, start: Instant, reached: &mut Reached) -> Resu
         figures: vec![("seed", request.seed.to_string())],
         time: start.elapsed(),
         swap: generated.swap,
+        waited: reached.waited,
     })
 }
 
@@ -250,7 +279,15 @@ fn embed_texts(command: &Embed, start: Instant, reached: &mut Reached) -> Result
         .as_deref()
         .or(config.models.get(embedding::TASK).map(String::as_str));
     let gateway = Gateway::locate_or_start(&config, || state::dir(var))?;
-    let embedded = embed(&gateway, setting, command.role, &texts, reached)?;
+    let level = command.usual_level();
+    let turns = turns(
+        &gateway,
+        embedding::TASK,
+        command.priority,
+        level,
+        &command.out,
+    );
+    let embedded = embed(&gateway, &turns, setting, command.role, &texts, reached)?;
     output.write(&embedding_files::document(&embedded, command.role, &texts)?)?;
     Ok(Done {
         path: command.out.clone(),
@@ -263,6 +300,7 @@ fn embed_texts(command: &Embed, start: Instant, reached: &mut Reached) -> Result
         ],
         time: start.elapsed(),
         swap: embedded.swap,
+        waited: reached.waited,
     })
 }
 
@@ -322,6 +360,7 @@ fn write_each_text(
                 ],
                 time: start.elapsed(),
                 swap: each.swap,
+                waited: each.waited,
             };
             let status = presentation::finish(Ok(presentation::run_line(&done)), out, err);
             status.max(u8::from(each.failed > 0))
@@ -343,6 +382,7 @@ struct Each {
     failed: usize,
     tokens: Tokens,
     swap: bool,
+    waited: Duration,
 }
 
 /// Fails before the first request alone: a failure after it is its request's own, told as it comes.
@@ -382,6 +422,7 @@ fn answer_each(command: &GenerateText, file: &Path, err: &mut impl Write) -> Res
         each.tokens.prompt += tokens.prompt;
         each.tokens.completion += tokens.completion;
         each.swap |= attempt.reached.swap == Some(true);
+        each.waited += attempt.reached.waited;
         attempt.record(
             text::TASK,
             &text_inputs(command, request),
@@ -496,7 +537,9 @@ impl<'a> TextRun<'a> {
                 none.insert((gateway, writer))
             }
         };
-        let written = writer.write(gateway, &share(gateway), &prompt, reached)?;
+        let level = command.usual_level();
+        let turns = turns(gateway, text::TASK, command.priority, level, &request.out);
+        let written = writer.write(gateway, &turns, &prompt, reached)?;
         output.write(&text_files::document(&written)?)?;
         Ok(Done {
             path: request.out.clone(),
@@ -504,6 +547,7 @@ impl<'a> TextRun<'a> {
             figures: vec![("tokens", presentation::tokens(written.tokens))],
             time: start.elapsed(),
             swap: written.swap,
+            waited: reached.waited,
         })
     }
 }
@@ -537,17 +581,14 @@ fn lead(command: &Run, attempt: &mut Attempt) -> Result<Ended> {
     // The threads that serve the client read it until the process ends.
     let config: &'static Config = Box::leak(Box::new(config));
     let state = state::dir(var)?;
-    let holder = Holder {
-        number: random_hexadecimal::<8>()?,
-        model: None,
-        label: command.label.clone(),
-    };
-    let number = holder.number.clone();
-    let deadline = Deadline::starting_now(config.timeout);
-    let mut place = SessionPlace::take(&state, session_it_is_in().as_deref(), holder, deadline)?;
-    let waited = attempt.start.elapsed();
-    let begun = Instant::now();
-    let gateway = Gateway::locate_or_start(config, || Ok(state))?;
+    let outer = session_it_is_in().and_then(|number| queue::session(&state, &number));
+    if outer.is_some() {
+        bail!(
+            "this session would begin inside another, which would wait for its end: run the \
+             command in the session it is in"
+        );
+    }
+    let gateway = Gateway::locate_or_start(config, || Ok(state.clone()))?;
     let models = gateway.models()?;
     let setting = command
         .model
@@ -555,8 +596,26 @@ fn lead(command: &Run, attempt: &mut Attempt) -> Result<Ended> {
         .or(config.models.get(session::TASK).map(String::as_str));
     let model = choose(session::TASK, &[session::CAPABILITY], setting, &models)?;
     attempt.reached.model = Some(model.id.clone());
-    place.names_model(&model.id)?;
-    let relay = Arc::new(Relay::new(gateway, model)?);
+    let asking = Asking {
+        task: session::TASK,
+        level: command.priority,
+        label: command.label.clone(),
+        inside: None,
+    };
+    let demand = asking.of(model)?;
+    let number = demand.number.clone();
+    let (mut ticket, waited) = Ticket::at_its_turn(&state, demand, &gateway)?;
+    if !ticket.is_seen() {
+        bail!(
+            "cannot write in the queue of {}: the other demands would not see this session, and \
+             would take its model from it",
+            state.display()
+        );
+    }
+    attempt.reached.waited = waited;
+    ticket.rest(None);
+    let begun = Instant::now();
+    let relay = Arc::new(Relay::new(gateway, model, ticket, HOLD)?);
     let url = format!("http://{}", Arc::clone(&relay).listen()?);
     let mut client = client_of(command);
     client
@@ -575,7 +634,7 @@ fn lead(command: &Run, attempt: &mut Attempt) -> Result<Ended> {
         cached: account.cached,
         uncounted: account.uncounted,
         loads: account.loads,
-        waited,
+        held: account.held,
     });
     let label = command.label.as_deref();
     Ok(Ended {

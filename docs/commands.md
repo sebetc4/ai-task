@@ -14,7 +14,8 @@ in [security.md](security.md#paths).
 ### The Line
 
 A task that succeeds prints one line: the path written, `model=` and the model, the task's own figures as
-`<name>=<value>`, `time=` and the run's seconds, then `swap` when the request loaded the model:
+`<name>=<value>`, `waited=` when it had to wait for [its turn](#the-queue), `time=` and the run's seconds, the wait
+included, then `swap` when the request loaded the model:
 
 ```
 images/cover.png model=flux-3-image-klein seed=7 time=19.2s swap
@@ -41,7 +42,7 @@ Each task's run, failed or not, and each request of a [file of requests](#many-r
 JSON line to `$XDG_STATE_HOME/ai-task/delegations.jsonl`, under `~/.local/state` when `XDG_STATE_HOME` is unset or not absolute:
 
 ```json
-{"at":"2026-11-29T10:04:05Z","task":"image","model":"flux-3-image-klein","inputs":["/library/briefs/cover.md"],"output":"/library/images/cover.png","tokens":null,"seconds":19.24,"swap":true,"status":0}
+{"at":"2026-11-29T10:04:05Z","task":"image","model":"flux-3-image-klein","inputs":["/library/briefs/cover.md"],"output":"/library/images/cover.png","tokens":null,"seconds":19.24,"swap":true,"waited":0.0,"status":0}
 ```
 
 | Field | Holds |
@@ -53,9 +54,10 @@ JSON line to `$XDG_STATE_HOME/ai-task/delegations.jsonl`, under `~/.local/state`
 | `tokens` | `{"prompt": …, "completion": …}`, for a task whose answer counts them |
 | `seconds` | The run's time, to the millisecond |
 | `swap` | Whether the request loaded the model |
+| `waited` | The seconds the run waited for [its turn](#the-queue), `0` when it came at once |
 | `status` | The exit status |
 
-[A session](#run) adds its account: `label`, `requests`, `cached`, `uncounted`, `loads` and `waited`, in seconds.
+[A session](#run) adds its account: `label`, `requests`, `cached`, `uncounted`, `loads` and `held`, in seconds.
 
 `null` stands for what a run did not reach, or its task does not count. A record that cannot be written is
 a warning on stderr and leaves the run's status as it is.
@@ -84,8 +86,9 @@ embedding = "embedder"
 - A key ai-task does not know, a task it does not hold under `models` and a value of the wrong kind are
   refused with their line, so that a misspelt key is never left unread.
 - `gateway.timeout` bounds the whole of a run's wait: the manager, the gateway's start, the connections, a
-  model's load, another client's request before its own. In a [file of requests](#many-requests-in-one-run), it
-  bounds each request. Its default lets ai-task's own error come before
+  model's load, the wait for [its turn](#the-queue), another client's request before its own. In a
+  [file of requests](#many-requests-in-one-run), it bounds each request, and at the level `background` it starts with the
+  turn. Its default lets ai-task's own error come before
   the ten minutes an agent's shell may allow a command.
 
 ### The Model A Task Runs On
@@ -103,6 +106,49 @@ declares. With neither, it is the one model that declares the task's capability 
 [`ai-task models`](#models) lists what each model declares. When none declares what the task needs, or several do, the run is refused with the models to choose from and the setting
 to add. A model named and not served is refused with those the gateway serves.
 
+## The Queue
+
+Every request ai-task makes of a model waits its turn, whichever command and whichever program asked for it: an image, a
+text, each request of a [file of requests](#many-requests-in-one-run), a file of vectors, each request of a
+[session](#run). A turn ends with its answer, and is never cut. Two requests go together only when their models can:
+those that embed stay loaded beside the others, so that vectors wait for other vectors on their model alone.
+
+`--priority` gives the level at which a command waits:
+
+| Level | For | Without `--priority` |
+|---|---|---|
+| `interactive` | Someone waits at the screen | `text embed --as query` |
+| `normal` | A program or an agent waits | Every other command |
+| `background` | No one waits: the command waits as long as it takes | `text generate --requests` |
+
+A task started inside a session takes that session's level when it is given none. Give `background` to a command left
+running, never to one an agent's shell ends after ten minutes.
+
+The next turn goes:
+
+1. to the highest level, a background request that has waited ten minutes counting as normal;
+2. at one level, to the model in place, until it has been there for ten times what its leaving costs: 15 s, its load, and
+   the time the session on it takes to read its conversation again, at 15,000 tokens a second. That is 150 s without a
+   session, and 300 s at most;
+3. then to the one that came first.
+
+A session keeps its model between its requests, but lets by, each at once:
+
+- a request of a higher level;
+- a task of its level on the session's model or on the one in place, or on another once that one has been there for the
+  time above;
+- a task started inside it.
+
+A task of a lower level waits for its end, and so does another session of its level or below. A normal task thus fails
+when an interactive session lasts longer than its `gateway.timeout`.
+
+A request that waits past `gateway.timeout` fails, and says what went before it. [`ai-task queue`](#queue) tells what runs
+and what waits.
+
+**What the queue does not see**: a client that asks the gateway by itself, without ai-task, and a run that cannot write
+ai-task's state directory, as in a sandbox. That run waits for the others when it can read the directory, but the others do
+not wait for it.
+
 ## The Gateway
 
 A task that finds the gateway stopped starts it and leaves it running
@@ -114,7 +160,7 @@ ai-task runs the program `gateway.manager` names, without a shell and with nothi
 
 | Command | When | What it must do |
 |---|---|---|
-| `status --json` | Once a run, and again around a start | Print the document below, with exit status 0 while the gateway runs, 3 while it does not |
+| `status --json` | Once a run, again around a start and after a wait for [its turn](#the-queue) | Print the document below, with exit status 0 while the gateway runs, 3 while it does not |
 | `up` | The gateway is stopped | Start it with its output kept apart from `up`'s own, return once it answers, exit 0 |
 | `down` | [`gateway stop`](#gateway-stop) | Stop it, return once its processes have ended, exit 0 |
 | `doctor --json` | `up` or `down` failed | Print the checks it makes, below |
@@ -164,8 +210,8 @@ How a model gets its capabilities and its metadata is in
 ## `image generate`
 
 ```
-ai-task image generate --prompt <FILE> --out <PNG> [--model <MODEL>] [--size <WxH>] [--seed <SEED>] [--force]
-ai-task image generate --recipe <FILE> --out <PNG> [--force]
+ai-task image generate --prompt <FILE> --out <PNG> [--model <MODEL>] [--size <WxH>] [--seed <SEED>] [--priority <LEVEL>] [--force]
+ai-task image generate --recipe <FILE> --out <PNG> [--priority <LEVEL>] [--force]
 ```
 
 Makes an image from a prompt, or again from its recipe, and writes its recipe beside it, as
@@ -179,6 +225,7 @@ Makes an image from a prompt, or again from its recipe, and writes its recipe be
 | `--model <MODEL>` | [The model](#the-model-a-task-runs-on) |
 | `--size <WxH>` | The width and the height in pixels, each a multiple of 16 up to 4096; `1024x1024` by default |
 | `--seed <SEED>` | The seed, from 0 to 4294967295; by default one drawn at random below 2³¹ |
+| `--priority <LEVEL>` | [Its level in the queue](#the-queue), `normal` by default |
 | `--force` | Replace the image and its recipe when either exists |
 
 The steps, the guidance, the sampler and the negative prompt are the model's own, as the gateway runs it; a
@@ -234,7 +281,8 @@ model the gateway no longer serves is refused: another model would make another 
 ai-task text generate --instruction <FILE> --text <FILE> [--image <IMAGE>] --out <JSON> [<options>]
 ai-task text generate --instruction <FILE> --requests <JSONL> [<options>]
 
-options: [--schema <JSON>] [--model <MODEL>] [--no-reasoning] [--max-tokens <N>] [--force]
+options: [--schema <JSON>] [--model <MODEL>] [--no-reasoning] [--max-tokens <N>]
+         [--priority <LEVEL>] [--force]
 ```
 
 Has a language model answer an instruction on a text, and on an image when there is one, and writes its answer
@@ -251,6 +299,7 @@ to a file.
 | `--model <MODEL>` | [The model](#the-model-a-task-runs-on) |
 | `--no-reasoning` | Have the model answer at once, without reasoning first |
 | `--max-tokens <N>` | The most tokens an answer may take, its reasoning included; 32,000 by default |
+| `--priority <LEVEL>` | [Its level in the queue](#the-queue), `normal` by default, `background` with `--requests` |
 | `--force` | Replace an answer when its file exists |
 
 The model reads one message: the image, then the text, an empty line and the instruction, as their files hold
@@ -302,7 +351,8 @@ The instruction, the schema and the options are the same for all, and so is the 
 1 MiB. It is refused before any request, by the line's number, for a line that is no such object, another field
 or an `out` given twice, and when an `out` is a file the run reads, whatever the name that leads to it.
 
-The requests go one at a time, in the file's order, and each answer is written as it comes. One that fails is told
+The requests go one at a time, in the file's order, each at [its own turn](#the-queue), and each answer is written as it
+comes. One that fails is told
 on stderr by its line, and the next one goes:
 
 ```
@@ -326,7 +376,7 @@ The exit status is 1 as soon as one request failed. When none was answered, ther
 ## `text embed`
 
 ```
-ai-task text embed --texts <JSONL> --as <document|query> --out <JSON> [--model <MODEL>] [--force]
+ai-task text embed --texts <JSONL> --as <document|query> --out <JSON> [--model <MODEL>] [--priority <LEVEL>] [--force]
 ```
 
 Turns each text of a file into a vector. A search embeds its documents once, then each request as a query,
@@ -338,6 +388,7 @@ and compares the vectors.
 | `--as <document\|query>` | What the texts are to the search: `document` for what it looks through, `query` for what it looks for |
 | `--out <JSON>` | The file of vectors to write |
 | `--model <MODEL>` | [The model](#the-model-a-task-runs-on) |
+| `--priority <LEVEL>` | [Its level in the queue](#the-queue), `interactive` for a query and `normal` for documents by default |
 | `--force` | Replace the vectors when their file exists |
 
 An empty file, a line that is no such object, another field, an empty id or text and an id given twice are
@@ -374,11 +425,11 @@ vectors.json model=embeddinggemma-2 role=document texts=9 dimension=768 tokens=4
 ## `run`
 
 ```
-ai-task run [--model <MODEL>] [--label <TEXT>] -- <COMMAND> [<ARGUMENT>…]
+ai-task run [--model <MODEL>] [--label <TEXT>] [--priority <LEVEL>] -- <COMMAND> [<ARGUMENT>…]
 ```
 
 Leads an agent's client on a local model for a whole session: ai-task starts the command, gives it an address and a
-token of its own in place of the gateway's key, and keeps its model until it ends.
+token of its own in place of the gateway's key, and keeps its model for it between its requests.
 
 ```bash
 ai-task run --label thermostat -- claude -p "Draw the circuit that brief.md describes"
@@ -388,6 +439,7 @@ ai-task run --label thermostat -- claude -p "Draw the circuit that brief.md desc
 |---|---|
 | `--model <MODEL>` | [The model](#the-model-a-task-runs-on) |
 | `--label <TEXT>` | What the session is for, told to whoever waits for its end and in its account |
+| `--priority <LEVEL>` | [Its level in the queue](#the-queue), `normal` by default |
 
 The command runs in the working directory, on ai-task's own input, output and terminal, without a shell. It needs
 `setpriv`, of util-linux.
@@ -433,17 +485,17 @@ ai-task refuses any other ([security.md](security.md#a-sessions-access)).
 
 ### The Place Of A Session
 
-One session runs at a time, and its model stays in place until it ends:
+A session waits its turn to begin, then keeps its place in [the queue](#the-queue) until it ends:
 
-- A session waits for the tasks at work and for the session before it, and goes before the tasks that come after it, the
-  next request of a [file of requests](#many-requests-in-one-run) included. Inside another session, it is refused.
-- An image or a text that would load another model waits for the session's end. One on the session's model, or on a
-  model already loaded, goes at once, and so do vectors.
-- A task started inside the session goes at once, whatever its model: the session's own is loaded again at its next
-  request.
+- One session runs at a time, unless a higher one comes during a lower one. Inside another session, it is refused.
+- What the queue lets by goes between two of its requests, never during one. The client is answered later, and sees no
+  error: a request that has waited three minutes goes before all others, and one that has waited four is refused by a 503,
+  which Claude Code, OpenCode and Codex ask again. The requests of a session go one at a time.
+- Another model's turn costs the session the load of its own and the reading of its whole conversation: 22 s for 113,000
+  tokens on `qwen4-35b-a3b-basalt`, behind Basalt v0.11.0 on a laptop RTX 5090 with 24 GB. A turn on the session's model
+  costs it nothing more, but two in a row have its conversation read again: Basalt v0.11.0 keeps two conversations.
 - [`gateway stop`](#gateway-stop) is refused, and names the session.
-
-Each waits within its own `gateway.timeout`, then says who holds the place.
+- Where the state directory cannot be written, a session is refused: the others would not see it.
 
 ### Its End And Its Account
 
@@ -466,6 +518,7 @@ session model=qwen4-35b-a3b-basalt label="first real session" requests=6 tokens=
 | `uncounted` | The requests whose answer gave no count, one cut short by the session's end among them, when there are any |
 | `loads` | The times the model had to be loaded |
 | `waited` | The time before the session had its place; `time` starts there |
+| `held` | The time the requests of others kept its own waiting, when they did |
 
 A gateway that stops during a session is not started again: the client is told so, and its next request goes on once the
 gateway runs.
@@ -494,6 +547,35 @@ A model that declares `function_calling` writes text and calls tools; one that d
 It starts the gateway when it is stopped, as a task does, and loads no model. It is no task's run: the record gets no
 line.
 
+## `queue`
+
+```
+ai-task queue [--json]
+```
+
+Tells what runs on the local models and what waits, one a line, in the order it would go:
+
+```
+running image priority=interactive model=flux-3-image-klein label=/library/images/cover.png time=12.3s pid=4242
+held session priority=background model=qwen4-35b-a3b-basalt label=thermostat time=640.0s pid=4100
+waiting text priority=background model=qwen4-35b-a3b-basalt label=/library/answers/12.json time=31.0s pid=4180
+```
+
+| Word | Holds |
+|---|---|
+| The first | `running`; `resting`, a session between two of its requests; `held`, a session whose request waits; `waiting` |
+| `label` | A session's `--label`, or the file a task writes |
+| `time` | Since the turn or the session began, or since the request came for one that waits |
+| `pid` | The process of the ai-task that asks, whose end takes it out of the queue |
+
+An empty queue prints `nothing runs, nothing waits`. With `--json`, it prints one array, `[]` when it is empty:
+
+```json
+[{"state": "running", "task": "image", "priority": "interactive", "model": "flux-3-image-klein", "label": "/library/images/cover.png", "seconds": 12.3, "pid": 4242}]
+```
+
+It asks nothing of the gateway. It is no task's run: the record gets no line.
+
 ## `gateway stop`
 
 ```
@@ -501,7 +583,8 @@ ai-task gateway stop
 ```
 
 Stops the gateway and frees what its models hold; the next task starts it again. It prints
-`gateway stopped`, or `gateway already stopped`, which is no error. Under [a session](#run), it is refused at once. While a model loads or answers a
+`gateway stopped`, or `gateway already stopped`, which is no error. While [the queue](#the-queue) holds a request or a
+session, it is refused at once and names one. While a model loads or answers a
 request, whoever sent it, the gateway is left running and the run fails with the models at work, after 6 s
 in which a request about to end may do so ([security.md](security.md#the-gateways-stop)). It is no task's
 run: the record gets no line.

@@ -9,10 +9,12 @@ use std::process::{Command, Output};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ai_task::domain::config::Config;
+use ai_task::domain::queue::{Demand, Level, State};
 use ai_task::infrastructure::gateway;
+use ai_task::infrastructure::queue::{self, Ticket};
 use serde_json::Value;
 
 pub const RUNNING: &str = include_str!("../fixtures/manager/status-running.json");
@@ -311,6 +313,36 @@ impl Run {
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_STATE_HOME", self.path("state"));
         command
+    }
+
+    pub fn state(&self) -> PathBuf {
+        self.path("state/ai-task")
+    }
+
+    /// The demands in the queue, as another process reads them.
+    pub fn queued(&self) -> Vec<Demand> {
+        queue::read(&self.state()).demands
+    }
+
+    /// A session of another process, between two of its requests.
+    pub fn session_at_rest(&self, number: &str, model: &str, level: Level) -> Ticket {
+        let demand = Demand {
+            number: number.to_owned(),
+            pid: 4242,
+            task: "session".to_owned(),
+            level,
+            model: model.to_owned(),
+            takes_the_place: true,
+            label: Some("thermostat".to_owned()),
+            inside: None,
+            state: State::Waiting,
+            since: SystemTime::now(),
+            begun: None,
+        };
+        let mut ticket = Ticket::enter(&self.state(), demand);
+        assert_eq!(ticket.take(SystemTime::now()), None);
+        ticket.rest(None);
+        ticket
     }
 
     pub fn record(&self) -> Vec<Value> {

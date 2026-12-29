@@ -21,6 +21,11 @@ impl Model {
         self.status.is_some()
     }
 
+    /// Loading it unloads another: the gateway keeps an embedding's beside the others.
+    pub fn takes_the_place(&self) -> bool {
+        self.runs_here() && self.embedding.is_none()
+    }
+
     pub fn unloaded(&self) -> bool {
         self.status.as_deref() == Some("unloaded")
     }
@@ -115,6 +120,32 @@ mod tests {
             capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
             ..Model::default()
         }
+    }
+
+    #[test]
+    fn a_model_takes_the_place_unless_a_peer_serves_it_or_it_stays_beside_the_others() {
+        let here = Model {
+            status: Some("unloaded".to_owned()),
+            ..model("flux", &[])
+        };
+        let forms = crate::domain::embedding::Forms {
+            document: String::new(),
+            query: String::new(),
+        };
+        let embeds = Model {
+            embedding: Some(Profile {
+                window: 8_192,
+                dimension: 768,
+                normalized: true,
+                forms,
+                identity: "a build".to_owned(),
+            }),
+            ..here.clone()
+        };
+
+        assert!(here.takes_the_place());
+        assert!(!embeds.takes_the_place());
+        assert!(!model("a peer's", &[]).takes_the_place());
     }
 
     fn id_of(chosen: Result<&Model>) -> Option<&str> {

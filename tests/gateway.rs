@@ -348,7 +348,7 @@ fn the_stop_is_told_in_one_line_and_never_recorded_as_a_delegation() {
 
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert_eq!(text(&out.stdout), line);
-        assert_eq!(run.names("state/ai-task"), ["gateway.lock", "session.lock"]);
+        assert_eq!(run.names("state/ai-task"), ["gateway.lock", "queue"]);
     }
     server.finish();
 }

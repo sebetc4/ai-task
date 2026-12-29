@@ -20,6 +20,7 @@ cover.png model=flux-3-image-klein seed=1390849818 time=19.6s swap
 | [`ai-task run`](docs/commands.md#run) | Leads an agent's client, such as Claude Code, on a local model for a whole session, the gateway's key never shown to it |
 | [`ai-task text embed`](docs/commands.md#text-embed) | Turns a file of texts into the vectors a search compares |
 | [`ai-task models`](docs/commands.md#models) | Lists the models the gateway serves, with what each can do |
+| [`ai-task queue`](docs/commands.md#queue) | Tells what runs on the local models and what waits for its turn |
 | [`ai-task gateway stop`](docs/commands.md#gateway-stop) | Stops the gateway, unless a model is at work |
 
 ## What It Works With

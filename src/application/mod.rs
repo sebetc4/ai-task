@@ -2,16 +2,18 @@ pub mod embedding;
 pub mod image;
 pub mod text;
 
+use std::time::Duration;
+
 use anyhow::Result;
 
-use crate::domain::model::Tokens;
+use crate::domain::model::{Model, Tokens};
 
-/// Keeps a session's model from being taken from it while a task loads another.
-pub trait Place {
-    type Held;
+/// Where a task waits for its turn, among the demands made of the local models.
+pub trait Turns {
+    type Turn;
 
-    /// Held for as long as the task works.
-    fn share(&self, model: &str, would_load: impl Fn() -> Result<bool>) -> Result<Self::Held>;
+    /// The turn, held for as long as the task works, and the time it was waited for.
+    fn wait(&self, model: &Model) -> Result<(Self::Turn, Duration)>;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,33 +21,38 @@ pub struct Reached {
     pub model: Option<String>,
     pub swap: Option<bool>,
     pub tokens: Option<Tokens>,
+    pub waited: Duration,
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use anyhow::bail;
+
     use super::*;
 
-    /// Under a session: remembers whether the task would load its model.
-    #[derive(Default)]
-    pub struct Taken(pub std::cell::Cell<Option<bool>>);
+    pub const WAITED: Duration = Duration::from_secs(9);
 
-    impl Place for Taken {
-        type Held = ();
+    /// Its turn comes after this time.
+    pub struct After(pub Duration);
 
-        fn share(&self, _model: &str, would_load: impl Fn() -> Result<bool>) -> Result<()> {
-            self.0.set(Some(would_load()?));
-            Ok(())
+    impl Turns for After {
+        type Turn = ();
+
+        fn wait(&self, _model: &Model) -> Result<((), Duration)> {
+            Ok(((), self.0))
         }
     }
 
-    /// No session holds the place.
-    pub struct Free;
+    pub const AT_ONCE: After = After(Duration::ZERO);
 
-    impl Place for Free {
-        type Held = ();
+    /// Its turn never comes, which it tells with the model asked.
+    pub struct Never;
 
-        fn share(&self, _model: &str, _would_load: impl Fn() -> Result<bool>) -> Result<()> {
-            Ok(())
+    impl Turns for Never {
+        type Turn = ();
+
+        fn wait(&self, model: &Model) -> Result<((), Duration)> {
+            bail!("no turn on {}", model.id)
         }
     }
 }

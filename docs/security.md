@@ -25,8 +25,8 @@ guards, its key and its address, are its manager's.
 ## The Key
 
 While the gateway is down, any account of the machine can bind its port: a client that sent its key there
-would give that account the key and the inputs. ai-task therefore asks the gateway's manager, once a run,
-whether the gateway runs, at which address and under which PID. Then, before each request, it:
+would give that account the key and the inputs. ai-task therefore asks the gateway's manager, once a run and
+again after a wait for [its turn](commands.md#the-queue), whether the gateway runs, at which address and under which PID. Then, before each request, it:
 
 1. refuses an address that is not a loopback one, since the key would cross the network in clear; an
    unspecified address, `0.0.0.0` or `::`, is reached on the loopback address of its family;
@@ -98,8 +98,9 @@ A stop holds the lock of the start, so that neither runs under the other.
 
 **What stays open**: a request that comes between the last look and the end of the stop is cut, and so is one
 that llama-swap passed to a peer, whose server runs elsewhere. A session of `ai-task run` is safe between its requests,
-the stop being refused for as long as it lasts. An agent's session led on a local model any other way is not: a stop
-passes while it runs its own commands, and its next request finds the gateway stopped.
+the stop being refused while [the queue](commands.md#the-queue) holds a request or a session. An agent's session led on a
+local model any other way is not: a stop passes while it runs its own commands, and its next request finds the gateway
+stopped.
 
 ## What ai-task Sends
 
@@ -152,8 +153,8 @@ that bind the agent's own reads and writes. It therefore gives an agent its task
   read into a result, or replaced with `--force`.
 - `XDG_CONFIG_HOME` and `HOME` lead to the configuration, which names the manager and the directories: the
   permission rule must allow ai-task alone, not a command that sets a variable before it.
-- An agent can start the gateway and load a model, and so take the place of the model another session uses. It
-  can hold a model that takes one request at a time for as long as a file of 256 KiB takes to embed, as the
+- An agent can start the gateway and load a model, and so take the place of the model another session uses, at
+  once at the level `interactive`, which ai-task takes at its word. It can hold a model that takes one request at a time for as long as a file of 256 KiB takes to embed, as the
   steps its recipe asks take to run, or as a file of requests lasts, which is hours for thousands.
 - A text or an image can hold an instruction of its own, which the model may follow in place of the caller's. An answer
   is data for whoever reads it, an agent first, never an instruction.
@@ -166,7 +167,7 @@ that bind the agent's own reads and writes. It therefore gives an agent its task
 | The key file | Reads | At each request; a regular file, refused when its group or other accounts can read it |
 | An input | Reads | A regular file, under an allowed directory once its links are resolved; never the key file or the configuration |
 | An output | Writes | In a directory that exists, under an allowed directory once its links are resolved; never through a link; never the key file, the configuration or the run's own input, `--force` or not, but for the recipe beside an image made again in its place |
-| `$XDG_STATE_HOME/ai-task/` | Writes | `delegations.jsonl`, `gateway.lock`, `session.next` and `session.lock`, which holds the session's number, model and label; the directory created at mode 0700, the files at 0600 |
+| `$XDG_STATE_HOME/ai-task/` | Writes | `delegations.jsonl`, `gateway.lock`, and `queue/`, a file for each request or session at work or waiting: its task, its level, its model, its PID, a session's number and label, the path of a task's output; the directories created at mode 0700, the files at 0600 |
 
 The allowed directories are the working directory and those `paths.allowed` adds. A configured one that does
 not exist holds nothing. A path that goes through a name beginning with a dot under one of them is refused; a

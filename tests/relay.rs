@@ -4,10 +4,13 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ai_task::domain::model::Model;
-use ai_task::infrastructure::relay::Relay;
+use ai_task::domain::queue::{Demand, Level, State};
+use ai_task::infrastructure::deadline::Deadline;
+use ai_task::infrastructure::queue::{self, Asking, Ticket};
+use ai_task::infrastructure::relay::{HOLD, Relay};
 use common::{Gateway as Server, KEY, RUNNING, STOPPED, Stub, locate, read_request, split, text};
 use serde_json::{Value, json};
 
@@ -27,19 +30,73 @@ struct Session {
     address: SocketAddr,
     token: String,
     relay: Arc<Relay>,
+    state: tempfile::TempDir,
+}
+
+fn asking(task: &'static str, level: Level) -> Asking {
+    Asking {
+        task,
+        level,
+        label: None,
+        inside: None,
+    }
 }
 
 impl Session {
     /// The relay outlives the test's process alone, so that what it reads does too.
     fn begin(stub: &Stub) -> Session {
+        Session::begin_with(stub, &model(), HOLD)
+    }
+
+    fn begin_with(stub: &Stub, model: &Model, hold: Duration) -> Session {
+        let state = tempfile::tempdir().unwrap();
+        let demand = asking("session", Level::Normal).of(model).unwrap();
+        let mut ticket = Ticket::enter(state.path(), demand);
+        assert_eq!(ticket.take(SystemTime::now()), None);
+        ticket.rest(None);
         let config = Box::leak(Box::new(stub.config(Duration::from_secs(30))));
-        let relay = Arc::new(Relay::new(locate(config).unwrap(), &model()).unwrap());
+        let relay = Relay::new(locate(config).unwrap(), model, ticket, hold).unwrap();
+        let relay = Arc::new(relay);
         let token = relay.token().to_owned();
         Session {
             address: Arc::clone(&relay).listen().unwrap(),
             token,
             relay,
+            state,
         }
+    }
+
+    /// As the other processes see it.
+    fn queued(&self) -> Demand {
+        let demands = queue::read(self.state.path()).demands;
+        let mut sessions = demands.into_iter().filter(Demand::is_session);
+        sessions.next().unwrap()
+    }
+
+    fn is_soon(&self, state: State) {
+        let deadline = Deadline::starting_now(Duration::from_secs(10));
+        while self.queued().state != state {
+            assert!(!deadline.left().is_zero(), "never {state:?}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// An image someone waits for.
+    fn image(&self) -> Ticket {
+        let flux = Model {
+            id: "flux".to_owned(),
+            ..model()
+        };
+        let demand = asking("image", Level::Interactive).of(&flux).unwrap();
+        Ticket::enter(self.state.path(), demand)
+    }
+
+    /// Asked, its answer not read yet.
+    fn send(&self) -> TcpStream {
+        let mut client = self.connect();
+        let request = self.request("POST /v1/messages", "", &asked());
+        client.write_all(request.as_bytes()).unwrap();
+        client
     }
 
     fn connect(&self) -> TcpStream {
@@ -636,20 +693,144 @@ fn a_peers_model_is_never_counted_as_loaded() {
         Some(STREAM.as_bytes().to_vec()),
     ]);
     let stub = server.manager();
-    let config = Box::leak(Box::new(stub.config(Duration::from_secs(30))));
     let peers = Model {
         status: None,
         ..model()
     };
-    let relay = Arc::new(Relay::new(locate(config).unwrap(), &peers).unwrap());
-    let session = Session {
-        address: Arc::clone(&relay).listen().unwrap(),
-        token: relay.token().to_owned(),
-        relay,
-    };
+    let session = Session::begin_with(&stub, &peers, HOLD);
 
     assert_eq!(session.ask("POST /v1/messages", &asked()).0, 200);
 
     server.finish();
     assert_eq!(session.relay.account().loads, 0);
+}
+
+const COUNTED: &[u8] = include_bytes!("fixtures/session/messages.http");
+
+#[test]
+fn a_higher_demand_passes_between_two_requests_and_the_session_held_meanwhile_goes_on() {
+    let (server, _stub, session) = with_server(vec![COUNTED.to_vec(); 2]);
+    assert_eq!(session.ask("POST /v1/messages", &asked()).0, 200);
+    assert_eq!(session.queued().state, State::Resting);
+    assert_eq!(session.queued().begun.unwrap().tokens, 11_838 + 64);
+    assert_eq!(session.relay.account().held, Duration::ZERO);
+
+    let mut image = session.image();
+    assert_eq!(image.take(SystemTime::now()), None);
+    let mut client = session.send();
+    session.is_soon(State::Waiting);
+    assert_eq!(session.relay.account().requests, 1);
+    std::thread::sleep(queue::LOOK);
+    drop(image);
+
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    assert!(session.relay.account().held > Duration::ZERO);
+    assert_eq!(session.queued().state, State::Resting);
+    assert_eq!(handed_on(server).len(), 2);
+}
+
+#[test]
+fn a_request_under_way_is_never_cut_by_a_higher_demand_which_goes_once_it_ends() {
+    let gateway = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stub = Stub::running(gateway.local_addr().unwrap(), std::process::id());
+    let session = Session::begin(&stub);
+    let mut client = session.send();
+    let (mut stream, _) = accept_after_its_state(&gateway);
+    read_request(&mut stream);
+    stream.write_all(STREAM.as_bytes()).unwrap();
+
+    let mut image = session.image();
+    let before = image.take(SystemTime::now()).unwrap();
+
+    assert_eq!(before.number, session.queued().number);
+    stream.write_all(b"data: whole\n\n").unwrap();
+    drop(stream);
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert!(answer.ends_with("data: whole\n\n"), "{answer}");
+    session.is_soon(State::Resting);
+    assert_eq!(image.take(SystemTime::now()), None);
+}
+
+#[test]
+fn a_request_held_too_long_is_refused_and_asked_again_waits_since_its_first_try() {
+    let server = serve(vec![STREAM.as_bytes().to_vec()]);
+    let stub = server.manager();
+    let session = Session::begin_with(&stub, &model(), Duration::ZERO);
+    let mut image = session.image();
+    assert_eq!(image.take(SystemTime::now()), None);
+
+    let tries: Vec<(u16, SystemTime)> = (0..2)
+        .map(|_| {
+            let (status, answer) = session.ask("POST /v1/messages", &asked());
+            assert!(message_of(&answer).contains("`ai-task queue`"), "{answer}");
+            assert_eq!(session.queued().state, State::Resting);
+            (status, session.queued().since)
+        })
+        .collect();
+
+    assert_eq!(tries[0], (503, tries[1].1));
+    drop(image);
+    assert_eq!(session.ask("POST /v1/messages", &asked()).0, 200);
+    assert_eq!(handed_on(server).len(), 1);
+}
+
+#[test]
+fn a_client_that_leaves_while_it_is_held_has_nothing_sent_and_gives_its_rank_up() {
+    let (server, _stub, session) = with_server(Vec::new());
+    let mut image = session.image();
+    assert_eq!(image.take(SystemTime::now()), None);
+    let mut since = Vec::new();
+
+    for _ in 0..2 {
+        let client = session.send();
+        session.is_soon(State::Waiting);
+        since.push(session.queued().since);
+        drop(client);
+        session.is_soon(State::Resting);
+    }
+
+    assert!(since[0] < since[1]);
+    assert_eq!(session.relay.account().requests, 0);
+    assert_nothing_sent(server);
+}
+
+#[test]
+fn the_requests_of_a_session_go_one_at_a_time() {
+    let gateway = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stub = Stub::running(gateway.local_addr().unwrap(), std::process::id());
+    let session = Session::begin(&stub);
+    let clients = [session.send(), session.send()];
+    let kept_by_no_other_demand = Duration::ZERO;
+
+    for left in [true, false] {
+        let (mut stream, _) = accept_after_its_state(&gateway);
+        read_request(&mut stream);
+        gateway.set_nonblocking(true).unwrap();
+        std::thread::sleep(queue::LOOK * 2);
+        assert!(gateway.accept().is_err(), "{left}");
+        gateway.set_nonblocking(false).unwrap();
+        stream.write_all(STREAM.as_bytes()).unwrap();
+    }
+
+    for mut client in clients {
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    }
+    assert_eq!(session.relay.account().held, kept_by_no_other_demand);
+}
+
+#[test]
+fn a_request_that_fails_leaves_the_session_at_rest() {
+    let (server, stub, session) = with_server(Vec::new());
+    server.finish();
+    stops(&stub);
+
+    assert_eq!(session.ask("POST /v1/messages", &asked()).0, 503);
+
+    assert_eq!(session.queued().state, State::Resting);
+    assert_eq!(session.image().take(SystemTime::now()), None);
 }

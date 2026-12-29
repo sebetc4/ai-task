@@ -21,12 +21,16 @@ pub fn dir(var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf> {
 }
 
 pub fn open_to_append(dir: &Path, name: &str) -> std::io::Result<File> {
+    open(dir, name, OpenOptions::new().append(true))
+}
+
+pub fn open_to_write(dir: &Path, name: &str) -> std::io::Result<File> {
+    open(dir, name, OpenOptions::new().write(true))
+}
+
+fn open(dir: &Path, name: &str, options: &mut OpenOptions) -> std::io::Result<File> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(dir.join(name))
+    options.create(true).mode(0o600).open(dir.join(name))
 }
 
 /// Held until the file returned is dropped.

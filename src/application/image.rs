@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 
-use crate::application::{Place, Reached};
+use crate::application::{Reached, Turns};
 use crate::domain::gateway::{Running, would_load};
 use crate::domain::image::{
     CAPABILITY, Made, Request, TASK, check_made, command_line_of, server_build,
@@ -33,7 +33,7 @@ pub enum Pick<'a> {
 
 pub fn generate<G: ImageGateway>(
     gateway: &G,
-    place: &impl Place,
+    turns: &impl Turns,
     pick: Pick<'_>,
     request: &Request,
     reached: &mut Reached,
@@ -43,12 +43,10 @@ pub fn generate<G: ImageGateway>(
         Pick::Setting(setting) => choose(TASK, &[CAPABILITY], setting, &models)?,
         Pick::Recipe(model) => still_served(model, &models)?,
     };
-    let runs_here = model.runs_here();
+    reached.model = Some(model.id.clone());
+    let (_turn, waited) = turns.wait(model)?;
+    reached.waited = waited;
     let model = model.id.clone();
-    reached.model = Some(model.clone());
-    let _held = place.share(&model, || {
-        Ok(runs_here && would_load(&gateway.running()?, &model))
-    })?;
     let before = gateway.running()?;
     let swap = would_load(&before, &model);
     reached.swap = Some(swap);
@@ -82,11 +80,12 @@ pub fn generate<G: ImageGateway>(
 mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::time::Duration;
 
     use anyhow::anyhow;
 
     use super::*;
-    use crate::application::tests::Free;
+    use crate::application::tests::{AT_ONCE, After, Never, WAITED};
     use crate::domain::image::Size;
 
     const PROMPT: &str = "A red apple on a white plate, studio photograph";
@@ -183,7 +182,7 @@ mod tests {
 
     fn picked(fake: &Fake, pick: Pick<'_>) -> (Result<Generated<&'static str>>, Reached) {
         let mut reached = Reached::default();
-        let result = generate(fake, &Free, pick, &request(), &mut reached);
+        let result = generate(fake, &AT_ONCE, pick, &request(), &mut reached);
         (result, reached)
     }
 
@@ -227,12 +226,28 @@ mod tests {
                 model: Some("flux".to_owned()),
                 swap: Some(true),
                 tokens: None,
+                waited: Duration::ZERO,
             }
         );
         assert_eq!(
             *fake.asked.borrow(),
             ["models", "running", "generate flux seed 7", "running"]
         );
+    }
+
+    #[test]
+    fn an_image_waits_for_its_turn_before_the_loaded_models_are_asked_and_tells_how_long() {
+        let fake = fake(vec![], vec![run("flux", "ready", CMD)], Ok(made()));
+        let pick = Pick::Setting(None);
+        let mut reached = Reached::default();
+
+        let refused = generate(&fake, &Never, pick, &request(), &mut reached);
+
+        assert_eq!(refused.unwrap_err().to_string(), "no turn on flux");
+        assert_eq!(reached.model.as_deref(), Some("flux"));
+        assert_eq!(*fake.asked.borrow(), ["models"]);
+        generate(&fake, &After(WAITED), pick, &request(), &mut reached).unwrap();
+        assert_eq!(reached.waited, WAITED);
     }
 
     #[test]

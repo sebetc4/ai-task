@@ -21,6 +21,8 @@ pub struct Entry {
     #[serde(rename = "seconds", serialize_with = "seconds_to_the_millisecond")]
     pub time: Duration,
     pub swap: Option<bool>,
+    #[serde(serialize_with = "seconds_to_the_millisecond")]
+    pub waited: Duration,
     pub status: u8,
     #[serde(flatten)]
     pub session: Option<Session>,
@@ -35,7 +37,7 @@ pub struct Session {
     pub uncounted: u64,
     pub loads: u64,
     #[serde(serialize_with = "seconds_to_the_millisecond")]
-    pub waited: Duration,
+    pub held: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -107,6 +109,7 @@ mod tests {
             tokens: None,
             time: Duration::from_millis(19_240),
             swap: Some(true),
+            waited: Duration::from_millis(1_250),
             status: 0,
             session: None,
         }
@@ -148,6 +151,7 @@ mod tests {
                 "tokens": null,
                 "seconds": 19.24,
                 "swap": true,
+                "waited": 1.25,
                 "status": 0
             })]
         );
@@ -189,7 +193,7 @@ mod tests {
             cached: 9_000,
             uncounted: 1,
             loads: 2,
-            waited: Duration::from_millis(1_250),
+            held: Duration::from_millis(2_500),
         };
         let entry = Entry {
             output: None,
@@ -209,6 +213,7 @@ mod tests {
             ("uncounted", json!(1)),
             ("loads", json!(2)),
             ("waited", json!(1.25)),
+            ("held", json!(2.5)),
         ] {
             assert_eq!(line[field], value, "{field}");
         }

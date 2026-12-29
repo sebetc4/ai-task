@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 
-use crate::application::Reached;
+use crate::application::{Reached, Turns};
 use crate::domain::embedding::{CAPABILITY, Embeddings, Profile, Role, TASK, Text, may_fill};
 use crate::domain::model::{Model, Tokens, choose};
 
@@ -24,6 +24,7 @@ pub struct Embedded {
 
 pub fn embed(
     gateway: &impl EmbeddingGateway,
+    turns: &impl Turns,
     setting: Option<&str>,
     role: Role,
     texts: &[Text],
@@ -45,7 +46,16 @@ pub fn embed(
         .iter()
         .map(|text| format!("{form}{}", text.text))
         .collect();
-    reached.swap = Some(model.unloaded());
+    let (_turn, waited) = turns.wait(model)?;
+    reached.waited = waited;
+    let swap = match waited.is_zero() {
+        true => model.unloaded(),
+        false => {
+            let models = gateway.models()?;
+            models.iter().any(|it| it.id == model.id && it.unloaded())
+        }
+    };
+    reached.swap = Some(swap);
     refuse_texts_filling_window(gateway, &model.id, profile.window, &inputs)?;
     let embeddings = gateway.embed(&model.id, &inputs, profile.dimension)?;
     reached.tokens = Some(Tokens {
@@ -56,7 +66,7 @@ pub fn embed(
         model: model.id.clone(),
         profile,
         embeddings,
-        swap: model.unloaded(),
+        swap,
     })
 }
 
@@ -89,21 +99,28 @@ fn refuse_texts_filling_window(
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::time::Duration;
 
     use super::*;
+    use crate::application::tests::{AT_ONCE, After, Never, WAITED};
     use crate::domain::embedding::Forms;
 
     const WINDOW: u64 = 40;
 
     struct Fake {
         models: Vec<Model>,
+        loaded_meanwhile: bool,
         asked: RefCell<Vec<String>>,
     }
 
     impl EmbeddingGateway for Fake {
         fn models(&self) -> Result<Vec<Model>> {
+            let mut models = self.models.clone();
+            if self.loaded_meanwhile && !self.asked.borrow().is_empty() {
+                models[1].status = Some("loaded".to_owned());
+            }
             self.asked.borrow_mut().push("models".to_owned());
-            Ok(self.models.clone())
+            Ok(models)
         }
 
         fn count_tokens(&self, model: &str, input: &str) -> Result<u64> {
@@ -152,6 +169,7 @@ mod tests {
         };
         Fake {
             models: vec![chat, embedder],
+            loaded_meanwhile: false,
             asked: RefCell::default(),
         }
     }
@@ -170,7 +188,7 @@ mod tests {
             })
             .collect();
         let mut reached = Reached::default();
-        let result = embed(fake, setting, role, &texts, &mut reached);
+        let result = embed(fake, &AT_ONCE, setting, role, &texts, &mut reached);
         (result.map_err(|err| format!("{err:#}")), reached)
     }
 
@@ -198,12 +216,58 @@ mod tests {
                         prompt: 7,
                         completion: 0,
                     }),
+                    waited: Duration::ZERO,
                 }
             );
             assert_eq!(
                 *fake.asked.borrow(),
                 ["models".to_owned(), format!("embed embedder 2 {inputs}")]
             );
+        }
+    }
+
+    #[test]
+    fn texts_wait_for_their_turn_before_any_is_counted_or_sent_and_tell_how_long() {
+        let texts = [Text {
+            id: "a".to_owned(),
+            text: "é".repeat(WINDOW as usize),
+        }];
+        let fake = fake();
+        let mut reached = Reached::default();
+
+        let refused = embed(&fake, &Never, None, Role::Query, &texts, &mut reached);
+
+        assert_eq!(refused.unwrap_err().to_string(), "no turn on embedder");
+        assert_eq!(*fake.asked.borrow(), ["models"]);
+        let _ = embed(
+            &fake,
+            &After(WAITED),
+            None,
+            Role::Query,
+            &texts,
+            &mut reached,
+        );
+        assert_eq!(reached.waited, WAITED);
+    }
+
+    #[test]
+    fn a_model_another_run_loaded_while_this_one_waited_is_no_swap() {
+        let texts = [Text {
+            id: "a".to_owned(),
+            text: "one".to_owned(),
+        }];
+        for loaded_meanwhile in [true, false] {
+            let fake = Fake {
+                loaded_meanwhile,
+                ..fake()
+            };
+            let mut reached = Reached::default();
+
+            let turns = After(WAITED);
+            let embedded = embed(&fake, &turns, None, Role::Query, &texts, &mut reached);
+
+            assert_eq!(embedded.unwrap().swap, !loaded_meanwhile);
+            assert_eq!(reached.swap, Some(!loaded_meanwhile));
         }
     }
 

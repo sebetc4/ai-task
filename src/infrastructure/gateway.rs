@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +17,7 @@ use crate::domain::text::{Answer as TextAnswer, Prompt};
 use crate::infrastructure::deadline::{Deadline, seconds};
 use crate::infrastructure::http::{self, Answer, Connection, Sent};
 use crate::infrastructure::{
-    chat, key_file, llama_server, llama_swap, manager, place, sd_server, sockets, state,
+    chat, key_file, llama_server, llama_swap, manager, queue, sd_server, sockets, state,
 };
 
 const MODELS_LIMIT: usize = 1 << 20;
@@ -31,9 +32,9 @@ const REST_POLL: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone)]
 pub struct Gateway<'a> {
     config: &'a Config,
-    deadline: Deadline,
-    listen: SocketAddr,
-    pid: u32,
+    deadline: Cell<Deadline>,
+    /// Its address and its PID, which change when it restarts.
+    process: Cell<(SocketAddr, u32)>,
 }
 
 impl<'a> Gateway<'a> {
@@ -68,9 +69,8 @@ impl<'a> Gateway<'a> {
         match status {
             Status::Running { listen, pid } => Ok(Gateway {
                 config,
-                deadline,
-                listen,
-                pid,
+                deadline: Cell::new(deadline),
+                process: Cell::new((listen, pid)),
             }),
             Status::Stopped { .. } => bail!(
                 "the gateway is not running, although `{} up` started it: `{} logs` tells why it \
@@ -81,50 +81,57 @@ impl<'a> Gateway<'a> {
         }
     }
 
+    /// After a wait, during which it may have stopped or restarted.
+    pub fn find_again(&self, state: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
+        let found = Gateway::locate_or_start(self.config, state)?;
+        self.process.set(found.process.get());
+        Ok(())
+    }
+
     /// Gives the next requests a `gateway.timeout` of their own.
-    pub fn renew_deadline(&mut self) {
-        self.deadline = Deadline::starting_now(self.config.timeout);
+    pub fn renew_deadline(&self) {
+        self.deadline
+            .set(Deadline::starting_now(self.config.timeout));
     }
 
     pub fn deadline(&self) -> Deadline {
-        self.deadline
+        self.deadline.get()
     }
 
     /// For a session, which outlives the gateway it began on: one that restarted is found again, one
     /// that stopped is left so.
-    pub fn running_in_session(&mut self) -> Result<Vec<Running>> {
+    pub fn running_in_session(&self) -> Result<Vec<Running>> {
         self.renew_deadline();
         self.running().or_else(|_| {
             let manager = &self.config.manager;
-            let Status::Running { listen, pid } = manager::status(manager, self.deadline)? else {
+            let Status::Running { listen, pid } = manager::status(manager, self.deadline())? else {
                 bail!(
                     "the gateway stopped since the session began, and a session does not start it \
                      again: `{} up` does, and the session's next request then goes on",
                     manager.display()
                 );
             };
-            (self.listen, self.pid) = (listen, pid);
+            self.process.set((listen, pid));
             self.running()
         })
     }
 
     /// The answer is the caller's to read, as it comes.
     pub fn send_in_session(&self, route: &str, json: &[u8]) -> Result<Sent> {
-        http::send(self.connect()?, route, json, self.deadline)
+        http::send(self.connect()?, route, json, self.deadline())
     }
 
     pub fn stop(config: &'a Config, state: &Path, rest_wait: Duration) -> Result<bool> {
         let deadline = Deadline::starting_now(config.timeout);
-        let _no_session = place::refuse_under_a_session(state)?;
+        let _empty = queue::close(state)?;
         let _changing = state::lock(state, deadline)?;
         let Status::Running { listen, pid } = manager::status(&config.manager, deadline)? else {
             return Ok(false);
         };
         let gateway = Gateway {
             config,
-            deadline,
-            listen,
-            pid,
+            deadline: Cell::new(deadline),
+            process: Cell::new((listen, pid)),
         };
         let rest = Deadline::starting_now(rest_wait);
         loop {
@@ -195,12 +202,12 @@ impl<'a> Gateway<'a> {
             let Some(wait) = llama_swap::delay_if_busy(&answer) else {
                 return self.body_of_success(answer, route, Some(model));
             };
-            if wait >= self.deadline.left() {
+            if wait >= self.deadline().left() {
                 bail!(
                     "model `{model}` is busy: it takes one request at a time, and other clients \
                      kept it, or it was still loading, until the run's `gateway.timeout` of {} was \
                      spent; run the command again later",
-                    seconds(self.deadline.budget())
+                    seconds(self.deadline().budget())
                 );
             }
             std::thread::sleep(wait);
@@ -236,7 +243,7 @@ impl<'a> Gateway<'a> {
         model: Option<&str>,
         limit: usize,
     ) -> Result<Answer> {
-        let deadline = self.deadline;
+        let deadline = self.deadline();
         let connection = self.connect()?;
         http::exchange(connection, route, json, deadline, limit)?
             .ok_or_else(|| llama_swap::no_answer(route, model, deadline.budget()))
@@ -246,13 +253,10 @@ impl<'a> Gateway<'a> {
     /// any account can bind its port. Checked before the connection, the port could change hands in
     /// between.
     pub fn connect(&self) -> Result<Connection> {
-        let Gateway {
-            config,
-            deadline,
-            listen,
-            pid,
-        } = self;
-        let to = loopback_destination(*listen)?;
+        let config = self.config;
+        let (listen, pid) = self.process.get();
+        let deadline = self.deadline();
+        let to = loopback_destination(listen)?;
         let left = deadline.left();
         if left.is_zero() {
             bail!(
@@ -263,7 +267,7 @@ impl<'a> Gateway<'a> {
         }
         let stream = TcpStream::connect_timeout(&to, left)
             .with_context(|| format!("cannot connect to the gateway at {to}"))?;
-        if !holds_socket(*listen, *pid)? {
+        if !holds_socket(listen, pid)? {
             bail!(
                 "no socket listening on {listen} is held by the gateway's process {pid}, as `{} \
                  status --json` gave it: the gateway stopped or restarted since, or another program \

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::domain::embedding::Role;
 use crate::domain::image::Size;
 use crate::domain::model::{Model, Tokens};
+use crate::domain::queue::{Demand, Level, Queue, State};
 use crate::domain::session::Account;
 
 const FAILURE: u8 = 1;
@@ -26,7 +27,8 @@ pub enum Parsed {
     Generate(Generate),
     GenerateText(GenerateText),
     Embed(Embed),
-    Models(ListModels),
+    Models(Listing),
+    Queue(Listing),
     Run(Run),
     StopGateway,
 }
@@ -57,6 +59,11 @@ pub struct Generate {
     /// The seed, from 0 to 4294967295 [default: one drawn at random]
     #[arg(long, value_name = "SEED")]
     pub seed: Option<u32>,
+    /// `interactive` when someone waits for it at the screen, `normal`, or `background`, which waits
+    /// for its turn as long as it takes [default: the level of the session it is started in, or
+    /// `normal`]
+    #[arg(long, value_name = "LEVEL")]
+    pub priority: Option<Level>,
     /// Replace the image and its recipe when either exists
     #[arg(long)]
     pub force: bool,
@@ -94,6 +101,11 @@ pub struct GenerateText {
     /// The most tokens an answer may take, its reasoning included; one that needs more fails
     #[arg(long, value_name = "N", default_value_t = 32_000, value_parser = clap::value_parser!(u32).range(1..))]
     pub max_tokens: u32,
+    /// `interactive` when someone waits for it at the screen, `normal`, or `background`, which waits
+    /// for its turn as long as it takes [default: the level of the session it is started in, or
+    /// `normal`, `background` for `--requests`]
+    #[arg(long, value_name = "LEVEL")]
+    pub priority: Option<Level>,
     /// Replace an answer when its file exists
     #[arg(long)]
     pub force: bool,
@@ -115,6 +127,11 @@ pub struct Embed {
     /// configuration, or the one model declaring `embeddings`]
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
+    /// `interactive` when someone waits for it at the screen, `normal`, or `background`, which waits
+    /// for its turn as long as it takes [default: the level of the session it is started in, or
+    /// `interactive` for a query, `normal` for documents]
+    #[arg(long, value_name = "LEVEL")]
+    pub priority: Option<Level>,
     /// Replace the vectors when their file exists
     #[arg(long)]
     pub force: bool,
@@ -129,14 +146,18 @@ pub struct Run {
     /// What the session is for, told to whoever waits for its end and in its account
     #[arg(long, value_name = "TEXT")]
     pub label: Option<String>,
+    /// `interactive` when someone waits for it at the screen, `normal`, or `background`, which waits
+    /// for its turn as long as it takes
+    #[arg(long, value_name = "LEVEL", default_value_t = Level::Normal)]
+    pub priority: Level,
     /// The client and its arguments, started without a shell
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<OsString>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Args)]
-pub struct ListModels {
-    /// Print one JSON array in place of a line a model
+pub struct Listing {
+    /// Print one JSON array in place of the lines
     #[arg(long)]
     pub json: bool,
 }
@@ -174,7 +195,9 @@ enum Command {
     Run(Run),
     /// Lists the models the gateway serves: the name `--model` takes, the window in tokens, whether
     /// it is loaded and what it declares it can do, such as `vision` for a model that reads images
-    Models(ListModels),
+    Models(Listing),
+    /// Tells what runs on the local models and what waits for its turn, in the order it would go
+    Queue(Listing),
     /// The gateway, which each task starts by itself
     #[command(disable_help_subcommand = true, arg_required_else_help = false)]
     Gateway {
@@ -213,6 +236,24 @@ impl Generate {
     }
 }
 
+impl GenerateText {
+    pub fn usual_level(&self) -> Level {
+        match self.requests {
+            Some(_) => Level::Background,
+            None => Level::Normal,
+        }
+    }
+}
+
+impl Embed {
+    pub fn usual_level(&self) -> Level {
+        match self.role {
+            Role::Query => Level::Interactive,
+            Role::Document => Level::Normal,
+        }
+    }
+}
+
 pub fn parse(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> Parsed {
     let line = std::iter::once(OsString::from("ai-task")).chain(args.iter().cloned());
     match Cli::try_parse_from(line) {
@@ -225,6 +266,7 @@ pub fn parse(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> P
                 TextTask::Embed(embed) => Parsed::Embed(embed),
             },
             Command::Models(list) => Parsed::Models(list),
+            Command::Queue(list) => Parsed::Queue(list),
             Command::Run(run) => Parsed::Run(run),
             Command::Gateway {
                 command: GatewayCommand::Stop,
@@ -253,6 +295,7 @@ pub struct Done {
     pub figures: Vec<(&'static str, String)>,
     pub time: Duration,
     pub swap: bool,
+    pub waited: Duration,
 }
 
 pub fn run_line(done: &Done) -> String {
@@ -264,6 +307,7 @@ pub fn run_line(done: &Done) -> String {
     for (name, value) in &done.figures {
         line.push_str(&format!(" {name}={}", as_one_word(value)));
     }
+    line.push_str(&waited("waited", done.waited));
     line.push_str(&format!(" time={:.1}s", done.time.as_secs_f64()));
     if done.swap {
         line.push_str(" swap");
@@ -271,30 +315,37 @@ pub fn run_line(done: &Done) -> String {
     line
 }
 
+/// Nothing for a turn that came at once.
+fn waited(name: &str, time: Duration) -> String {
+    match time.is_zero() {
+        true => String::new(),
+        false => format!(" {name}={:.1}s", time.as_secs_f64()),
+    }
+}
+
 /// Told on stderr, stdout being the command's.
 pub fn session_line(
     model: &str,
     label: Option<&str>,
     account: &Account,
-    waited: Duration,
+    waited_to_begin: Duration,
     time: Duration,
 ) -> String {
-    let label = label.map_or(String::new(), |label| {
-        format!(" label={}", as_one_word(label))
-    });
+    let label = labelled(label);
     let uncounted = match account.uncounted {
         0 => String::new(),
         uncounted => format!(" uncounted={uncounted}"),
     };
     format!(
         "session model={}{label} requests={} tokens={} cached={}%{uncounted} loads={} \
-         waited={:.1}s time={:.1}s",
+         waited={:.1}s{} time={:.1}s",
         as_one_word(model),
         account.requests,
         tokens(account.tokens),
         account.cached_percent(),
         account.loads,
-        waited.as_secs_f64(),
+        waited_to_begin.as_secs_f64(),
+        waited("held", account.held),
         time.as_secs_f64()
     )
 }
@@ -356,6 +407,70 @@ fn model_line(model: &Model) -> String {
     )
 }
 
+pub fn queue_lines(queue: &Queue, now: SystemTime, json: bool) -> anyhow::Result<String> {
+    let demands = queue.in_order(now).into_iter();
+    let queued: Vec<Queued> = demands.map(|demand| Queued::of(demand, now)).collect();
+    if json {
+        return Ok(serde_json::to_string(&queued)?);
+    }
+    if queued.is_empty() {
+        return Ok("nothing runs, nothing waits".to_owned());
+    }
+    let lines: Vec<String> = queued.iter().map(queued_line).collect();
+    Ok(lines.join("\n"))
+}
+
+#[derive(Serialize)]
+struct Queued<'a> {
+    state: &'static str,
+    task: &'a str,
+    priority: Level,
+    model: &'a str,
+    label: Option<&'a str>,
+    seconds: f64,
+    pid: u32,
+}
+
+impl Queued<'_> {
+    fn of(demand: &Demand, now: SystemTime) -> Queued<'_> {
+        let since = demand.begun.map_or(demand.since, |begun| begun.at);
+        let time = now.duration_since(since).unwrap_or_default();
+        Queued {
+            state: match demand.state {
+                State::Running => "running",
+                State::Resting => "resting",
+                State::Waiting if demand.is_held() => "held",
+                State::Waiting => "waiting",
+            },
+            task: &demand.task,
+            priority: demand.level,
+            model: &demand.model,
+            label: demand.label.as_deref(),
+            seconds: time.as_millis() as f64 / 1_000.0,
+            pid: demand.pid,
+        }
+    }
+}
+
+fn queued_line(queued: &Queued) -> String {
+    format!(
+        "{} {} priority={} model={}{} time={:.1}s pid={}",
+        queued.state,
+        queued.task,
+        queued.priority,
+        as_one_word(queued.model),
+        labelled(queued.label),
+        queued.seconds,
+        queued.pid
+    )
+}
+
+fn labelled(label: Option<&str>) -> String {
+    label.map_or(String::new(), |label| {
+        format!(" label={}", as_one_word(label))
+    })
+}
+
 pub fn stop_line(ran: bool) -> String {
     match ran {
         true => "gateway stopped",
@@ -409,6 +524,7 @@ mod tests {
             figures: vec![("seed", "7".to_owned())],
             time: Duration::from_millis(19_240),
             swap: true,
+            waited: Duration::ZERO,
         }
     }
 
@@ -450,6 +566,131 @@ mod tests {
     }
 
     #[test]
+    fn the_line_tells_how_long_a_run_waited_for_its_turn_when_it_did() {
+        let done = Done {
+            waited: Duration::from_millis(12_340),
+            ..done()
+        };
+
+        assert_eq!(
+            run_line(&done),
+            "images/cover.png model=flux-3-image-klein seed=7 waited=12.3s time=19.2s swap"
+        );
+    }
+
+    #[test]
+    fn a_command_goes_at_its_own_level_unless_one_is_given() {
+        let parsed = |line: &str| {
+            let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+            parse(&args, &mut Vec::new(), &mut Vec::new())
+        };
+        let text = "text generate --instruction a";
+
+        for (line, level) in [
+            (format!("{text} --text b --out c"), Level::Normal),
+            (format!("{text} --requests b"), Level::Background),
+        ] {
+            let Parsed::GenerateText(command) = parsed(&line) else {
+                panic!("{line}");
+            };
+            assert_eq!((command.priority, command.usual_level()), (None, level));
+        }
+        for (role, level) in [("query", Level::Interactive), ("document", Level::Normal)] {
+            let line = format!("text embed --texts a --as {role} --out b --priority background");
+            let Parsed::Embed(command) = parsed(&line) else {
+                panic!("{line}");
+            };
+            assert_eq!(command.priority, Some(Level::Background));
+            assert_eq!(command.usual_level(), level);
+        }
+        let Parsed::Run(command) = parsed("run -- true") else {
+            panic!("a session");
+        };
+        assert_eq!(command.priority, Level::Normal);
+        assert_eq!(parsed("run --priority urgent -- true"), Parsed::Exit(USAGE));
+    }
+
+    #[test]
+    fn the_queue_tells_each_demand_since_when_it_waits_or_works() {
+        let at = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        let image = Demand {
+            number: "1".to_owned(),
+            pid: 4242,
+            task: "image".to_owned(),
+            level: Level::Interactive,
+            model: "flux".to_owned(),
+            takes_the_place: true,
+            label: Some("/library/my cover.png".to_owned()),
+            inside: None,
+            state: State::Running,
+            since: at(90),
+            begun: None,
+        };
+        let session = Demand {
+            number: "2".to_owned(),
+            task: "session".to_owned(),
+            level: Level::Background,
+            model: "qwen".to_owned(),
+            label: None,
+            state: State::Resting,
+            begun: Some(crate::domain::queue::Begun {
+                at: at(40),
+                tokens: 0,
+            }),
+            ..image.clone()
+        };
+        let held = Demand {
+            number: "3".to_owned(),
+            state: State::Waiting,
+            ..session.clone()
+        };
+        let waiting = Demand {
+            number: "4".to_owned(),
+            begun: None,
+            ..held.clone()
+        };
+        let queue = Queue {
+            demands: vec![waiting, held, session, image],
+            in_place: None,
+        };
+
+        assert_eq!(
+            queue_lines(&queue, at(100), false).unwrap(),
+            "running image priority=interactive model=flux label=\"/library/my cover.png\" \
+             time=10.0s pid=4242\n\
+             resting session priority=background model=qwen time=60.0s pid=4242\n\
+             held session priority=background model=qwen time=60.0s pid=4242\n\
+             waiting session priority=background model=qwen time=10.0s pid=4242"
+        );
+        let listed: serde_json::Value =
+            serde_json::from_str(&queue_lines(&queue, at(100), true).unwrap()).unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 4);
+        assert_eq!(
+            listed[0],
+            serde_json::json!({
+                "state": "running",
+                "task": "image",
+                "priority": "interactive",
+                "model": "flux",
+                "label": "/library/my cover.png",
+                "seconds": 10.0,
+                "pid": 4242
+            })
+        );
+        assert_eq!(listed[1]["label"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn an_empty_queue_says_so() {
+        let now = SystemTime::UNIX_EPOCH;
+
+        let lines = |json| queue_lines(&Queue::default(), now, json).unwrap();
+
+        assert_eq!(lines(false), "nothing runs, nothing waits");
+        assert_eq!(lines(true), "[]");
+    }
+
+    #[test]
     fn a_sessions_line_tells_its_account_and_the_answers_without_a_count_when_there_are_any() {
         let mut account = Account::default();
         account.requests = 76;
@@ -474,6 +715,12 @@ mod tests {
             line(None, &account),
             "session model=qwen4 requests=76 tokens=11520400+48210 cached=98% uncounted=2 loads=1 \
              waited=12.3s time=816.0s"
+        );
+        account.held = Duration::from_millis(40_560);
+        assert!(
+            line(None, &account).ends_with(" loads=1 waited=12.3s held=40.6s time=816.0s"),
+            "{}",
+            line(None, &account)
         );
     }
 

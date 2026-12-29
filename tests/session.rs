@@ -2,12 +2,10 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
 
-use ai_task::infrastructure::deadline::Deadline;
-use ai_task::infrastructure::place::{Holder, SessionPlace};
+use ai_task::domain::queue::Level;
+use ai_task::infrastructure::queue::Ticket;
 use common::{Gateway as Server, KEY, Run, STOPPED, Stub, split, text};
 use serde_json::{Value, json};
 
@@ -49,10 +47,6 @@ impl Bench {
             .command(&[&["run"], before, &["--"], command].concat())
     }
 
-    fn state(&self) -> PathBuf {
-        self.run.path("state/ai-task")
-    }
-
     fn wait_at_most(&self, seconds: u32) {
         let config = self.run.path("config/ai-task/config.toml");
         let text = std::fs::read_to_string(&config).unwrap();
@@ -67,19 +61,12 @@ impl Bench {
     }
 }
 
-fn holds_the_place(bench: &Bench, number: &str) -> SessionPlace {
-    let holder = Holder {
-        number: number.to_owned(),
-        model: Some(MODEL.to_owned()),
-        label: Some("thermostat".to_owned()),
-    };
-    let deadline = Deadline::starting_now(Duration::ZERO);
-    SessionPlace::take(&bench.state(), None, holder, deadline).unwrap()
+fn holds_the_place(bench: &Bench, number: &str) -> Ticket {
+    bench.run.session_at_rest(number, MODEL, Level::Normal)
 }
 
-/// The place is free once a session can take it, which waits for no one.
 fn assert_place_is_free(bench: &Bench) {
-    drop(holds_the_place(bench, "after"));
+    assert_eq!(bench.run.queued(), []);
 }
 
 /// Each would lead Claude Code past the session: another credential, model or provider.
@@ -198,7 +185,7 @@ fn a_session_asks_its_model_through_its_access_and_is_recorded_with_its_account(
     ] {
         assert_eq!(record[0][field], value, "{field}");
     }
-    let line = std::fs::read_to_string(bench.state().join("delegations.jsonl")).unwrap();
+    let line = std::fs::read_to_string(bench.run.state().join("delegations.jsonl")).unwrap();
     assert!(!line.contains("bash") && !line.contains(KEY), "{line}");
     assert_eq!(
         bench.finish(),
@@ -438,21 +425,30 @@ fn a_stop_asked_between_two_requests_of_a_session_is_refused_and_names_it() {
 }
 
 #[test]
-fn a_second_session_waits_within_its_time_then_says_who_holds_the_place() {
-    let bench = Bench::new(vec![]);
-    bench.wait_at_most(1);
-    let _first = holds_the_place(&bench, "1");
+fn a_second_session_waits_within_its_time_then_says_who_went_before_it() {
+    let (told, asked) = told_to_wait(&[MODELS], |bench| bench.lead(&[], &["true"]));
 
-    let out = bench.lead(&[], &["true"]).output().unwrap();
-
-    assert_eq!(out.status.code(), Some(1));
-    let told = text(&out.stderr);
     assert!(
-        told.starts_with("error: ") && told.contains("`thermostat`"),
+        told.starts_with("error: ") && told.contains(MODEL),
         "{told}"
     );
-    assert_eq!(bench.run.record()[0]["status"], 1);
-    assert!(bench.stub.calls().is_empty());
+    assert_eq!(asked, ["GET /v1/models HTTP/1.0"]);
+}
+
+#[test]
+fn a_session_that_the_others_could_not_see_is_refused() {
+    let bench = Bench::new(vec![MODELS]);
+    std::fs::write(bench.run.state(), "a file where the directory goes").unwrap();
+
+    let out = bench.lead(&[], &["echo", "led"]).output().unwrap();
+
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(text(&out.stdout), "");
+    let told = text(&out.stderr);
+    assert!(
+        told.contains("queue") && told.contains("state/ai-task"),
+        "{told}"
+    );
     bench.finish();
 }
 
@@ -538,12 +534,12 @@ fn told_to_wait(answers: &[&[u8]], asks: impl Fn(&Bench) -> Command) -> (String,
 
 #[test]
 fn an_image_asked_between_two_requests_of_a_session_waits_within_its_time_then_is_told_why() {
-    let (told, asked) = told_to_wait(&[IMAGE_MODELS, NONE_RUN], makes_an_image);
+    let (told, asked) = told_to_wait(&[IMAGE_MODELS], makes_an_image);
 
-    for name in [MODEL, "`flux-3-image-klein`", "`gateway.timeout`"] {
+    for name in [MODEL, "this image", "`gateway.timeout`"] {
         assert!(told.contains(name), "{name}: {told}");
     }
-    assert_eq!(asked, ["GET /v1/models HTTP/1.0", "GET /running HTTP/1.0"]);
+    assert_eq!(asked, ["GET /v1/models HTTP/1.0"]);
 }
 
 #[test]
@@ -578,10 +574,8 @@ fn writes_a_text(bench: &Bench, model: &str) -> Command {
 
 #[test]
 fn a_text_that_would_load_its_model_waits_and_one_on_the_sessions_model_does_not() {
-    let (told, _) = told_to_wait(&[MODELS, LOADED], |bench| {
-        writes_a_text(bench, "gemma-4-31b")
-    });
-    assert!(told.contains("`gemma-4-31b`"), "{told}");
+    let (told, _) = told_to_wait(&[MODELS], |bench| writes_a_text(bench, "gemma-4-31b"));
+    assert!(told.contains("this text"), "{told}");
 
     let reasoning = include_bytes!("fixtures/chat/reasoning.http");
     let bench = Bench::new(vec![MODELS, reasoning, LOADED]);

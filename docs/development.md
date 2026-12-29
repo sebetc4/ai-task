@@ -54,8 +54,11 @@ of a request and its answer belong to the module named after the server that rea
 `llama_server` or `llama_swap`, or, for the one form that every server of texts shares, to `chat`.
 
 A session is led by `infrastructure/relay.rs`, which serves its client on threads of its own until the process ends.
-`infrastructure/place.rs` holds the one lock that sessions and tasks share, which the use cases reach through the port
-`Place`.
+
+The queue is a folder of files that each run reads and writes, with no process of its own. `domain/queue.rs` says who goes
+next, from the demands, the model in place and the time; `infrastructure/queue.rs` keeps them: a file a demand, which the
+kernel keeps locked until its run ends, and a file `lock`, taken by whoever reads or changes the queue. The use cases reach
+it through the port `Turns`.
 
 ## Errors
 

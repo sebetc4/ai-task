@@ -1,10 +1,11 @@
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
@@ -12,10 +13,11 @@ use serde_json::json;
 
 use crate::domain::gateway::would_load;
 use crate::domain::model::Model;
-use crate::domain::session::Account;
+use crate::domain::session::{Account, Usage};
 use crate::infrastructure::deadline::Deadline;
 use crate::infrastructure::gateway::Gateway;
 use crate::infrastructure::http::{self, DeadlineStream, Head, Sent};
+use crate::infrastructure::queue::{LOOK, Ticket, waited_since};
 use crate::infrastructure::usage::UsageReader;
 
 /// The three on which an agent's client asks a model.
@@ -35,6 +37,9 @@ const SETTLING_POLL: Duration = Duration::from_millis(5);
 /// Left before another try when the system gives no connection, for want of descriptors.
 const ACCEPT_REST: Duration = Duration::from_millis(100);
 
+/// Within the 300 s after which a client gives up, with room for a load and a full window read.
+pub const HOLD: Duration = Duration::from_secs(240);
+
 /// Of those that gave the token, and again of those that have not yet.
 const CONNECTIONS: usize = 32;
 
@@ -45,6 +50,9 @@ pub struct Relay {
     runs_here: bool,
     token: String,
     account: Mutex<Account>,
+    ticket: Mutex<Ticket>,
+    line: Line,
+    hold: Duration,
     unproven: Arc<AtomicUsize>,
     served: Arc<AtomicUsize>,
 }
@@ -79,13 +87,23 @@ impl Drop for Place {
 }
 
 impl Relay {
-    pub fn new(gateway: Gateway<'static>, model: &Model) -> Result<Relay> {
+    /// `ticket` is the session's, begun; `hold` how long one of its requests waits for its turn before
+    /// it is refused.
+    pub fn new(
+        gateway: Gateway<'static>,
+        model: &Model,
+        ticket: Ticket,
+        hold: Duration,
+    ) -> Result<Relay> {
         Ok(Relay {
             gateway: Mutex::new(gateway),
             model: model.id.clone(),
             runs_here: model.runs_here(),
             token: random_hexadecimal::<32>()?,
             account: Mutex::default(),
+            ticket: Mutex::new(ticket),
+            line: Line::default(),
+            hold,
             unproven: Arc::default(),
             served: Arc::default(),
         })
@@ -186,7 +204,56 @@ impl Relay {
     }
 
     fn hand_on(&self, client: &TcpStream, route: &str, body: &[u8]) -> Result<(), Refusal> {
-        let mut gateway = lock(&self.gateway).clone();
+        let mut turn = self.turn(client)?;
+        let answered = self.hand_on_at_its_turn(client, route, body);
+        let usage = answered.as_ref().ok().copied().flatten();
+        turn.rest(usage.map(|Usage { tokens, .. }| tokens.prompt + tokens.completion));
+        answered.map(|_| ())
+    }
+
+    /// The requests of a session go one at a time, in their order, each at its turn in the queue.
+    fn turn(&self, client: &TcpStream) -> Result<MutexGuard<'_, Ticket>, Refusal> {
+        let (start, asked) = (Instant::now(), SystemTime::now());
+        let in_line = self.line.join();
+        let mut first_since = None;
+        loop {
+            let mut ticket = match in_line.is_first().then(|| self.ticket.try_lock()) {
+                Some(Ok(ticket)) => Some(ticket),
+                Some(Err(TryLockError::Poisoned(ticket))) => Some(ticket.into_inner()),
+                Some(Err(TryLockError::WouldBlock)) | None => None,
+            };
+            let now = SystemTime::now();
+            if let Some(ticket) = ticket.take_if(|ticket| {
+                first_since.get_or_insert_with(Instant::now);
+                ticket.ask(asked, now);
+                ticket.take(now).is_none()
+            }) {
+                lock(&self.account).held += first_since.map(waited_since).unwrap_or_default();
+                return Ok(ticket);
+            }
+            let left = has_left(client);
+            if left || start.elapsed() >= self.hold {
+                if let Some(ticket) = &mut ticket {
+                    ticket.withdraw(now, !left);
+                }
+                return Err(refused(
+                    503,
+                    "the session's request waited too long for its turn, and is to be asked again; \
+                     `ai-task queue` tells what runs",
+                ));
+            }
+            drop(ticket);
+            std::thread::sleep(LOOK);
+        }
+    }
+
+    fn hand_on_at_its_turn(
+        &self,
+        client: &TcpStream,
+        route: &str,
+        body: &[u8],
+    ) -> Result<Option<Usage>, Refusal> {
+        let gateway = lock(&self.gateway).clone();
         let running = gateway.running_in_session()?;
         let Sent {
             stream: mut upstream,
@@ -213,8 +280,9 @@ impl Relay {
         let _ = write_head(client, &head)
             .and_then(|()| pass(&mut start.chain(&mut upstream), client, &mut usage));
         let refused = !(200..300).contains(&head.status);
-        lock(&self.account).ends_request(refused, usage.finish());
-        Ok(())
+        let usage = usage.finish();
+        lock(&self.account).ends_request(refused, usage);
+        Ok(usage)
     }
 
     /// Once the client has ended, and its requests with it.
@@ -234,6 +302,18 @@ impl Relay {
 /// What a thread that panicked left is still true.
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One that closed its sending side alone is taken for gone: nothing tells the two apart.
+fn has_left(client: &TcpStream) -> bool {
+    let next = client
+        .set_nonblocking(true)
+        .and_then(|()| client.peek(&mut [0]));
+    let _ = client.set_nonblocking(false);
+    match next {
+        Ok(read) => read == 0,
+        Err(cause) => cause.kind() != io::ErrorKind::WouldBlock,
+    }
 }
 
 fn pass(from: &mut impl Read, mut client: &TcpStream, usage: &mut UsageReader) -> io::Result<()> {
@@ -394,4 +474,57 @@ fn tell(mut client: &TcpStream, refusal: &Refusal, method: &str) -> io::Result<(
     client.shutdown(Shutdown::Write)?;
     let mut rest = DeadlineStream::new(client, Deadline::starting_now(HEAD_TIME));
     io::copy(&mut rest, &mut io::sink()).map(|_| ())
+}
+
+/// The requests of a session that wait, in the order they came.
+#[derive(Default)]
+struct Line(Mutex<VecDeque<Arc<()>>>);
+
+/// One place in the line until it is dropped.
+struct InLine<'a> {
+    line: &'a Line,
+    place: Arc<()>,
+}
+
+impl Line {
+    fn join(&self) -> InLine<'_> {
+        let place = Arc::default();
+        lock(&self.0).push_back(Arc::clone(&place));
+        InLine { line: self, place }
+    }
+}
+
+impl InLine<'_> {
+    fn is_first(&self) -> bool {
+        lock(&self.line.0)
+            .front()
+            .is_some_and(|first| Arc::ptr_eq(first, &self.place))
+    }
+}
+
+impl Drop for InLine<'_> {
+    fn drop(&mut self) {
+        lock(&self.line.0).retain(|place| !Arc::ptr_eq(place, &self.place));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_of_a_line_is_the_one_that_came_first_among_those_that_stay() {
+        let line = Line::default();
+        let [first, second, third] = [line.join(), line.join(), line.join()];
+        let firsts = |those: &[&InLine]| those.iter().map(|it| it.is_first()).collect::<Vec<_>>();
+        assert_eq!(firsts(&[&first, &second, &third]), [true, false, false]);
+
+        drop(second);
+        assert_eq!(firsts(&[&first, &third]), [true, false]);
+        drop(first);
+        let fourth = line.join();
+        assert_eq!(firsts(&[&third, &fourth]), [true, false]);
+        drop(third);
+        assert!(fourth.is_first());
+    }
 }

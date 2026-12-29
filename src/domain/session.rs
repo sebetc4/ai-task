@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::domain::model::{Model, Tokens};
 
 pub const TASK: &str = "session";
@@ -54,6 +56,8 @@ pub struct Account {
     pub uncounted: u64,
     /// Times the session's model had to be loaded.
     pub loads: u64,
+    /// The time other demands kept its requests from their turns.
+    pub held: Duration,
     loading: bool,
 }
 

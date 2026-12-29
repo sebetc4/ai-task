@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use crate::application::{Place, Reached};
+use crate::application::{Reached, Turns};
 use crate::domain::gateway::{Running, would_load};
 use crate::domain::model::{Model, Tokens, choose};
 use crate::domain::text::{Answer, CAPABILITY, IMAGE_CAPABILITY, Prompt, TASK, identity};
@@ -25,8 +25,7 @@ pub struct Written {
 /// The one model that every request of a run goes to.
 #[derive(Debug)]
 pub struct Writer {
-    model: String,
-    runs_here: bool,
+    model: Model,
     unloaded: bool,
     identity: Option<String>,
 }
@@ -44,9 +43,8 @@ impl Writer {
         let models = gateway.models()?;
         let model = choose(TASK, needs, setting, &models)?;
         Ok(Writer {
-            model: model.id.clone(),
-            runs_here: model.runs_here(),
             unloaded: model.unloaded(),
+            model: model.clone(),
             identity: None,
         })
     }
@@ -54,28 +52,31 @@ impl Writer {
     pub fn write(
         &mut self,
         gateway: &impl TextGateway,
-        place: &impl Place,
+        turns: &impl Turns,
         prompt: &Prompt,
         reached: &mut Reached,
     ) -> Result<Written> {
-        let _held = place.share(&self.model, || {
-            Ok(self.runs_here && would_load(&gateway.running()?, &self.model))
-        })?;
+        reached.model = Some(self.model.id.clone());
+        let (_turn, waited) = turns.wait(&self.model)?;
+        reached.waited = waited;
+        if !waited.is_zero() {
+            self.unloaded =
+                self.model.runs_here() && would_load(&gateway.running()?, &self.model.id);
+        }
         let swap = std::mem::take(&mut self.unloaded);
-        reached.model = Some(self.model.clone());
         reached.swap = Some(swap);
-        let answer = gateway.answer(&self.model, prompt)?;
+        let answer = gateway.answer(&self.model.id, prompt)?;
         reached.tokens = Some(answer.tokens);
         if self.identity.is_none() {
             // The answer is worth keeping without it.
             let running = gateway.running().unwrap_or_default();
             self.identity = running
                 .iter()
-                .find(|run| run.model == self.model)
+                .find(|run| run.model == self.model.id)
                 .and_then(|run| identity(&run.command_line));
         }
         Ok(Written {
-            model: self.model.clone(),
+            model: self.model.id.clone(),
             identity: self.identity.clone(),
             text: answer.text,
             tokens: answer.tokens,
@@ -88,11 +89,12 @@ impl Writer {
 mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::time::Duration;
 
     use anyhow::bail;
 
     use super::*;
-    use crate::application::tests::{Free, Taken};
+    use crate::application::tests::{AT_ONCE, After, Never, WAITED};
 
     const CMD: &str = "guard -- /builds/basalt/v0.11.0/bin/basalt --model /models/reader.basalt";
     const IDENTITY: &str = "basalt/v0.11.0 reader.basalt";
@@ -177,13 +179,19 @@ mod tests {
     fn an_image_asks_for_a_model_that_reads_images_and_a_text_alone_does_not() {
         let mut fake = fake(Vec::new());
 
-        assert_eq!(Writer::choose(&fake, None, true).unwrap().model, "reader");
+        assert_eq!(
+            Writer::choose(&fake, None, true).unwrap().model.id,
+            "reader"
+        );
         let err = format!("{:#}", Writer::choose(&fake, None, false).unwrap_err());
         assert!(err.contains("`models.text`"), "{err}");
         assert!(err.contains("`writer`, `reader`"), "{err}");
 
         fake.models.remove(2);
-        assert_eq!(Writer::choose(&fake, None, false).unwrap().model, "writer");
+        assert_eq!(
+            Writer::choose(&fake, None, false).unwrap().model.id,
+            "writer"
+        );
         assert!(Writer::choose(&fake, None, true).is_err());
     }
 
@@ -191,7 +199,7 @@ mod tests {
     fn the_model_named_is_taken_whatever_it_declares() {
         let chosen = Writer::choose(&fake(Vec::new()), Some("writer"), true).unwrap();
 
-        assert_eq!(chosen.model, "writer");
+        assert_eq!(chosen.model.id, "writer");
     }
 
     #[test]
@@ -203,7 +211,7 @@ mod tests {
             let mut reached = Reached::default();
 
             let written = writer
-                .write(&fake, &Free, &prompt("one"), &mut reached)
+                .write(&fake, &AT_ONCE, &prompt("one"), &mut reached)
                 .unwrap();
 
             assert_eq!(
@@ -222,6 +230,7 @@ mod tests {
                     model: Some("reader".to_owned()),
                     swap: Some(swap),
                     tokens: Some(TOKENS),
+                    waited: Duration::ZERO,
                 }
             );
         }
@@ -243,7 +252,7 @@ mod tests {
         let identities: Vec<Option<String>> = (0..3)
             .map(|_| {
                 writer
-                    .write(&fake, &Free, &prompt("one"), &mut Reached::default())
+                    .write(&fake, &AT_ONCE, &prompt("one"), &mut Reached::default())
                     .unwrap()
                     .identity
             })
@@ -253,22 +262,41 @@ mod tests {
     }
 
     #[test]
-    fn a_model_takes_a_sessions_place_only_when_it_would_be_loaded_on_this_machine() {
-        for (status, runs, takes) in [
-            (Some("unloaded"), "another", true),
-            (Some("loaded"), "reader", false),
-            (None, "another", false),
+    fn a_text_waits_for_its_turn_before_it_is_sent_and_tells_how_long() {
+        let fake = fake(vec![runs_as("reader"), runs_as("reader")]);
+        let mut writer = Writer::choose(&fake, Some("reader"), false).unwrap();
+        let mut reached = Reached::default();
+
+        let err = writer.write(&fake, &Never, &prompt("one"), &mut reached);
+
+        assert_eq!(err.unwrap_err().to_string(), "no turn on reader");
+        assert_eq!(reached.model, Some("reader".to_owned()));
+        assert!(fake.asked.borrow().is_empty());
+        writer
+            .write(&fake, &After(WAITED), &prompt("one"), &mut reached)
+            .unwrap();
+        assert_eq!(reached.waited, WAITED);
+    }
+
+    #[test]
+    fn a_text_that_waited_asks_whether_its_model_is_still_loaded() {
+        for (status, runs, swap) in [
+            (Some("loaded"), "painter", true),
+            (Some("unloaded"), "reader", false),
+            (None, "painter", false),
         ] {
-            let mut fake = fake(vec![runs_as(runs), runs_as(runs)]);
+            let mut fake = fake(vec![runs_as(runs), runs_as("reader")]);
             fake.models[2].status = status.map(str::to_owned);
             let mut writer = Writer::choose(&fake, Some("reader"), false).unwrap();
-            let place = Taken::default();
 
-            writer
-                .write(&fake, &place, &prompt("one"), &mut Reached::default())
-                .unwrap();
+            let written = writer.write(
+                &fake,
+                &After(WAITED),
+                &prompt("one"),
+                &mut Reached::default(),
+            );
 
-            assert_eq!(place.0.get(), Some(takes), "{status:?}");
+            assert_eq!(written.unwrap().swap, swap, "{status:?}");
         }
     }
 
@@ -281,7 +309,7 @@ mod tests {
         let mut writer = Writer::choose(&fake, Some("reader"), false).unwrap();
         let mut reached = Reached::default();
 
-        let err = writer.write(&fake, &Free, &prompt("one"), &mut reached);
+        let err = writer.write(&fake, &AT_ONCE, &prompt("one"), &mut reached);
 
         assert_eq!(err.unwrap_err().to_string(), "cut");
         assert_eq!(
@@ -290,6 +318,7 @@ mod tests {
                 model: Some("reader".to_owned()),
                 swap: Some(true),
                 tokens: None,
+                waited: Duration::ZERO,
             }
         );
     }

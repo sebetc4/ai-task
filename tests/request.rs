@@ -391,7 +391,7 @@ fn a_renewed_deadline_gives_the_next_request_a_whole_budget() {
 
     let (models, _) = once_the_gateway_is_reached(|budget| {
         let config = stub.config(budget);
-        let mut gateway = locate(&config).ok()?;
+        let gateway = locate(&config).ok()?;
         std::thread::sleep(budget);
         gateway.renew_deadline();
         gateway.models().ok()
