@@ -305,6 +305,7 @@ fn read_recipe(path: &Path, route: &str, what: &str, allowed: &Allowed) -> Resul
 }
 
 struct ImageRun<'a> {
+    /// The prompt, the instruction or the recipe first.
     inputs: &'a [&'a Path],
     out: &'a Path,
     force: bool,
@@ -325,9 +326,13 @@ impl ImageRun<'_> {
     ) -> Result<Done> {
         let out = self.out;
         let task = request.task().name;
+        let recipe = recipe_path(out);
         refuse_inputs_as_outputs(self.inputs, &[out])?;
+        // An image made again in its place writes its recipe over the one it was read from.
+        let but_a_recipe = &self.inputs[usize::from(self.recipe_model.is_some())..];
+        refuse_inputs_as_outputs(but_a_recipe, &[&recipe])?;
         let image_out = Output::open(out, allowed, self.force)?;
-        let recipe_out = Output::open(&recipe_path(out), allowed, self.force)?;
+        let recipe_out = Output::open(&recipe, allowed, self.force)?;
         let pick = match &self.recipe_model {
             Some(model) => Pick::Recipe(model),
             None => Pick::Setting(self.model.or(config.models.get(task).map(String::as_str))),

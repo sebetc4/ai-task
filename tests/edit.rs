@@ -329,6 +329,35 @@ fn neither_the_photograph_nor_the_instruction_is_replaced_by_the_edit_even_with_
 }
 
 #[test]
+fn an_instruction_is_not_replaced_by_the_recipe_even_with_force() {
+    let stub = Stub::new(b"", "", 0);
+    let run = edit_run(&stub, None);
+    let instruction = "edits/night.png.recipe.json";
+    std::fs::write(run.path("work").join(instruction), INSTRUCTION).unwrap();
+    let mut args = edit(&["--force"]);
+    args[5] = instruction;
+
+    let err = refused_before_any_request(&run, &args);
+
+    assert!(err.contains("own input"), "{err}");
+}
+
+#[test]
+fn with_force_an_edit_is_made_again_in_its_own_place() {
+    let run = made_once();
+    let server = Server::serve(answers(EDIT));
+    let stub = server.manager();
+    run.configure(&stub, "edit", None);
+    let mut args = replay(&["--force"]);
+    args[7] = "edits/night.png";
+
+    let out = run.ai_task(&args);
+
+    server.finish();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[test]
 fn an_edit_made_again_from_its_recipe_sends_the_same_request_with_its_steps() {
     let run = made_once();
     let server = Server::serve(answers(EDIT));
