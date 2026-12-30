@@ -333,8 +333,10 @@ pub fn parse(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> P
             Parsed::Exit(print(error.to_string().trim_end(), out, err))
         }
         Err(error) => {
-            // stderr is the last place to report anything.
-            let _ = write!(err, "{error}");
+            for line in error.to_string().lines() {
+                // stderr is the last place to report anything.
+                let _ = writeln!(err, "{}", without_controls(line));
+            }
             Parsed::Exit(USAGE)
         }
     }
@@ -543,7 +545,7 @@ pub fn fail(cause: &anyhow::Error, err: &mut impl Write) -> u8 {
     FAILURE
 }
 
-/// A server, a recipe or the manager may give an error a terminal's own commands.
+/// A server, a recipe, the manager or an argument may give an error a terminal's own commands.
 fn without_controls(text: &str) -> String {
     text.chars()
         .map(|c| match c.is_control() {

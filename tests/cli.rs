@@ -46,3 +46,17 @@ fn an_unknown_command_line_is_refused_with_what_to_run() {
         assert!(err.contains("try '--help'"), "{args:?}: {err}");
     }
 }
+
+#[test]
+fn a_refused_command_line_repeats_no_control_character_of_its_values() {
+    let out = ai_task(&["image", "edit", "--size", "\u{1b}]0;title\u{7}\u{1b}[31m9"]);
+
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !err.contains(|c: char| c.is_control() && c != '\n'),
+        "{err:?}"
+    );
+    assert!(err.contains(r"\u{1b}]0;title\u{7}"), "{err}");
+    assert!(err.lines().count() > 1, "{err}");
+}
