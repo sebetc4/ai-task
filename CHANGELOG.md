@@ -1,6 +1,6 @@
 # Changelog — ai-task
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-30
 
 The edit of a photograph, on a model of the same machine, and a prompt put in the form its image model takes.
 
