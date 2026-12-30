@@ -17,6 +17,8 @@ The edit of a photograph, on a model of the same machine, and a prompt put in th
   takes, by its publisher's instructions, before the image. The recipe keeps the caller's prompt beside the one sent.
 - The brackets of a prompt, `( )` and `[ ]`, are escaped, so that they are painted: `sd-server` read them as the weight of the
   words inside, and a text such as `OPEN (24 h)` lost its own. A prompt that set such weights on purpose no longer does.
+- An error on the command line, and the warning of a run that could not be recorded, escape the control characters of the values
+  they repeat, as every other error did.
 
 ## 0.2.1 — 2026-12-29
 

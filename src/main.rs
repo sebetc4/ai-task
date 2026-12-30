@@ -140,8 +140,7 @@ impl Attempt {
             session: self.session,
         };
         if let Err(cause) = state::dir(var).and_then(|dir| record::append(&dir, &entry)) {
-            // stderr is the last place to report anything.
-            let _ = writeln!(err, "warning: {cause:#}; the run's outcome stands");
+            presentation::warn(&cause, err);
         }
     }
 }

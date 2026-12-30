@@ -339,15 +339,22 @@ fn a_record_that_cannot_be_written_is_told_on_stderr_and_the_run_stands() {
     let server = Server::serve(answers());
     let stub = server.manager();
     let run = image_run(&stub, Some(MODEL));
-    std::fs::write(run.path("state/ai-task"), "a file where the directory goes").unwrap();
+    let state = run.path("state\u{1b}[31m");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(state.join("ai-task"), "a file where the directory goes").unwrap();
 
-    let out = run.ai_task(&generate(&["--seed", "7"]));
+    let out = run
+        .command(&generate(&["--seed", "7"]))
+        .env("XDG_STATE_HOME", &state)
+        .output()
+        .unwrap();
 
     server.finish();
     assert_eq!(out.status.code(), Some(0));
     assert!(text(&out.stdout).starts_with("images/cover.png model="));
     let err = text(&out.stderr);
     assert!(err.contains("cannot record the run"), "{err}");
+    assert!(err.contains(r"state\u{1b}[31m"), "{err:?}");
     assert!(!err.starts_with("error: "), "{err}");
     assert_eq!(
         run.names("work/images"),

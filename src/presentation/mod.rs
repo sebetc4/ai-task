@@ -306,8 +306,7 @@ impl Embed {
 }
 
 pub fn parse(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> Parsed {
-    let line = std::iter::once(OsString::from("ai-task")).chain(args.iter().cloned());
-    match Cli::try_parse_from(line) {
+    match command_line(args.iter().cloned()) {
         Ok(Cli { command }) => match command {
             Command::Image { task } => match task {
                 ImageTask::Generate(generate) => Parsed::Generate(generate),
@@ -333,13 +332,23 @@ pub fn parse(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> P
             Parsed::Exit(print(error.to_string().trim_end(), out, err))
         }
         Err(error) => {
-            for line in error.to_string().lines() {
-                // stderr is the last place to report anything.
-                let _ = writeln!(err, "{}", without_controls(line));
-            }
+            // clap's message, once made, no longer tells its line breaks from those of a value.
+            let shown = args
+                .iter()
+                .map(|arg| without_controls(&arg.to_string_lossy()).into());
+            let error = command_line(shown)
+                .err()
+                .filter(|shown| shown.kind() == error.kind())
+                .unwrap_or(error);
+            // stderr is the last place to report anything.
+            let _ = write!(err, "{error}");
             Parsed::Exit(USAGE)
         }
     }
+}
+
+fn command_line(args: impl Iterator<Item = OsString>) -> Result<Cli, clap::Error> {
+    Cli::try_parse_from(std::iter::once(OsString::from("ai-task")).chain(args))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -545,7 +554,13 @@ pub fn fail(cause: &anyhow::Error, err: &mut impl Write) -> u8 {
     FAILURE
 }
 
-/// A server, a recipe, the manager or an argument may give an error a terminal's own commands.
+pub fn warn(cause: &anyhow::Error, err: &mut impl Write) {
+    let cause = without_controls(&format!("{cause:#}"));
+    // stderr is the last place to report anything.
+    let _ = writeln!(err, "warning: {cause}; the run's outcome stands");
+}
+
+/// A server, a recipe, the manager, a path or an argument may give an error a terminal's own commands.
 fn without_controls(text: &str) -> String {
     text.chars()
         .map(|c| match c.is_control() {

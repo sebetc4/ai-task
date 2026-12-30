@@ -19,7 +19,7 @@ guards, its key and its address, are its manager's.
 | The gateway | The key, and the request built from the inputs | A loopback address, listened on by the gateway's own process; a fixed set of routes; no redirect followed |
 | The gateway's answer | The model's output | Bounded in time and in size; checked before anything is written |
 | The output | The task's result | Under an allowed directory, written whole; an existing file kept without `--force` |
-| stdout, stderr | The line, the errors | Never a prompt, a text, an answer or the key; a server's message cut to 200 characters, since it may repeat its input; an error on one line, a command line's on several, their control characters escaped |
+| stdout, stderr | The line, the errors | Never a prompt, a text, an answer or the key; a server's message cut to 200 characters, since it may repeat its input; an argument refused, repeated whole; an error on one line, a command line's on several, the control characters of what they repeat escaped |
 | The record | One line per run | Readable by the user alone; no input, answer or key |
 
 ## The Key
