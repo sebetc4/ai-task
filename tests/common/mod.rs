@@ -138,6 +138,7 @@ impl Stub {
             timeout,
             allowed: Vec::new(),
             models: Default::default(),
+            prompts: Default::default(),
         }
     }
 }

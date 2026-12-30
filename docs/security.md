@@ -141,7 +141,8 @@ that bind the agent's own reads and writes. It therefore gives an agent its task
 - **Not the key**: no output, file or record holds it.
 - **The gateway only through a task**: no route of the agent's choice, and no control of a model.
 - **No argument of a server's**: sd-server reads its own fields in `<sd_cpp_extra_args>` inside a prompt.
-  ai-task writes that tag itself, and refuses a prompt that holds `sd_cpp_extra_args`, in any case.
+  ai-task writes that tag itself, and refuses a prompt that holds `sd_cpp_extra_args`, in any case, one that a language model
+  rewrote included.
 - **No folder of the machine in a result**: the PNG is asked without its metadata, which would name the model's files by
   their paths, and the recipe holds their base names, a photograph's among them. A text's identity names the two folders above the server's
   program, its build, and the model's file by its base name.
@@ -169,6 +170,7 @@ that bind the agent's own reads and writes. It therefore gives an agent its task
 | Path | ai-task | Rule |
 |---|---|---|
 | The configuration, `$XDG_CONFIG_HOME/ai-task/config.toml` | Reads | Whole, or refused with the line at fault |
+| The `instructions` and the `schema` of a model's `prompts` entry | Reads | The user's own files, at the paths the configuration gives, wherever they lie: no option names them, and no task reads nor writes them |
 | The key file | Reads | At each request; a regular file, refused when its group or other accounts can read it |
 | An input | Reads | A regular file, under an allowed directory once its links are resolved; never the key file or the configuration |
 | An output | Writes | In a directory that exists, under an allowed directory once its links are resolved; never through a link; never the key file, the configuration or the run's own input, `--force` or not, but for the recipe beside an image made again in its place |

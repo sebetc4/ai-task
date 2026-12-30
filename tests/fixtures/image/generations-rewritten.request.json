@@ -1,0 +1,1 @@
+{"model":"flux-3-image-klein","prompt":"A glowing neon shop sign reading \"OPEN \\(24 h\\)\" mounted on a dark storefront wall at night<sd_cpp_extra_args>{\"seed\":7,\"embed_image_metadata\":false}</sd_cpp_extra_args>","size":"256x256","response_format":"b64_json"}

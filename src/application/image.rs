@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 
 use crate::application::{Reached, Turns};
 use crate::domain::gateway::{Running, would_load};
-use crate::domain::image::{Made, Request, check_made, command_line_of, server_build};
+use crate::domain::image::{Made, Request, Task, check_made, command_line_of, server_build};
 use crate::domain::model::{Model, choose, still_served};
 
 pub trait ImageGateway {
@@ -29,22 +29,25 @@ pub enum Pick<'a> {
     Recipe(&'a str),
 }
 
-pub fn generate<G: ImageGateway>(
-    gateway: &G,
-    turns: &impl Turns,
-    pick: Pick<'_>,
-    request: &Request,
-    reached: &mut Reached,
-) -> Result<Generated<G::Answer>> {
+pub fn picked(gateway: &impl ImageGateway, pick: Pick<'_>, task: &Task) -> Result<Model> {
     let models = gateway.models()?;
-    let task = request.task();
     let model = match pick {
         Pick::Setting(setting) => choose(task.name, &[task.capability], setting, &models)?,
         Pick::Recipe(model) => still_served(model, &models)?,
     };
+    Ok(model.clone())
+}
+
+pub fn generate<G: ImageGateway>(
+    gateway: &G,
+    turns: &impl Turns,
+    model: &Model,
+    request: &Request,
+    reached: &mut Reached,
+) -> Result<Generated<G::Answer>> {
     reached.model = Some(model.id.clone());
     let (_turn, waited) = turns.wait(model)?;
-    reached.waited = waited;
+    reached.waited += waited;
     let model = model.id.clone();
     // The gateway may have restarted during the wait, with another configuration.
     if request.photograph.is_some()
@@ -189,6 +192,17 @@ mod tests {
             steps: None,
             photograph: None,
         }
+    }
+
+    fn generate(
+        fake: &Fake,
+        turns: &impl Turns,
+        pick: Pick<'_>,
+        request: &Request,
+        reached: &mut Reached,
+    ) -> Result<Generated<&'static str>> {
+        let model = super::picked(fake, pick, request.task())?;
+        super::generate(fake, turns, &model, request, reached)
     }
 
     fn generated(fake: &Fake, setting: Option<&str>) -> (Result<Generated<&'static str>>, Reached) {

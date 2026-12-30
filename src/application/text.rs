@@ -167,11 +167,13 @@ mod tests {
 
     fn prompt(message: &str) -> Prompt {
         Prompt {
+            system: None,
             message: message.to_owned(),
             image: None,
             schema: None,
             reasoning: true,
             max_tokens: 32_000,
+            request: Default::default(),
         }
     }
 

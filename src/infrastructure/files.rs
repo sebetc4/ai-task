@@ -114,8 +114,8 @@ pub fn read_input(path: &Path, allowed: &Allowed, limit: u64) -> Result<Vec<u8>>
     }
     if allowed.never_touched.contains(&(meta.dev(), meta.ino())) {
         bail!(
-            "the input {shown} is the gateway's key file or ai-task's configuration, which no \
-             task reads"
+            "the input {shown} is the gateway's key file, ai-task's configuration or a file it names, \
+             which no task reads"
         );
     }
     read_within(file, limit)
@@ -222,8 +222,8 @@ impl Output {
             ),
             Ok(meta) if !meta.is_file() => bail!("the output {shown} is not a regular file"),
             Ok(meta) if allowed.never_touched.contains(&(meta.dev(), meta.ino())) => bail!(
-                "the output {shown} is the gateway's key file or ai-task's configuration, which no \
-                 task writes, `--force` or not"
+                "the output {shown} is the gateway's key file, ai-task's configuration or a file it names, \
+                 which no task writes, `--force` or not"
             ),
             Ok(_) if !self.force => {
                 bail!("the output {shown} exists: ai-task keeps it unless `--force` is given")

@@ -53,6 +53,9 @@ implements them, `infrastructure/gateway.rs`, so that every request goes through
 of a request and its answer belong to the module named after the server that reads and writes them, `sd_server`,
 `llama_server` or `llama_swap`, or, for the one form that every server of texts shares, to `chat`.
 
+The form an image model takes its prompt in is `domain/form.rs`: what the language model is asked, and the prompt in its answer. The
+request goes through the use case of a text, and nothing in the code names an image model.
+
 A photograph is read by `infrastructure/photograph.rs`, through the crates `image` and `moxcms`. `image` is built with its
 JPEG, PNG and WebP decoders alone, each decoder being one more reader of files ai-task did not write, and `moxcms` is held at
 the version `image` takes.

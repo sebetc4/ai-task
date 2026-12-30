@@ -92,6 +92,35 @@ embedding = "embedder"
   turn. Its default lets ai-task's own error come before
   the ten minutes an agent's shell may allow a command.
 
+### The Form Of A Prompt
+
+Some image models take their prompt in a form of their own, such as a long caption or a JSON document, which their publisher has a
+language model write from a plain one. An entry of `prompts` has ai-task do so before `image generate` makes the image, so that a
+caller gives a plain prompt whatever the model:
+
+```toml
+[prompts."poster-2.1"]                       # the image model, between quotes when its name holds a dot
+model = "writer"                             # the language model that rewrites, the text task's by default
+instructions = "~/prompts/poster.txt"        # required: what it is told first, from the image model's publisher
+message = "Ratio: {ratio}\nIdea: {prompt}"   # what it is asked, "{prompt}" by default
+schema = "~/prompts/poster.schema.json"      # the JSON Schema its answer is held to; without it, the answer is a text
+field = "caption"                            # the field of that JSON that is the prompt, the whole JSON by default
+max_tokens = 4096                            # its answer's bound, its reasoning included, 32,000 by default
+request = { temperature = 1.0 }              # added to the request as it is
+escape_brackets = true                       # by default
+```
+
+- In `message`, `{prompt}` stands for the caller's prompt, `{json_prompt}` for the same as a JSON string, its quotes included,
+  `{width}` and `{height}` for the image's size, and `{ratio}` for it reduced, such as `16:9`.
+- A rewrite may add words to paint that nobody asked for: say in `message` that the image shows no other text than the request's.
+- `request` holds what the server of the language model takes, such as `temperature` or `chat_template_kwargs`. The fields ai-task
+  writes itself, `model`, `messages`, `max_tokens`, `response_format` and `stream`, are refused there.
+- An answer that is empty, cut or not what `schema` asks stops the run before any image, and so does a file that cannot be read.
+- `sd-server` reads `( )` and `[ ]` in a prompt as the weight of the words inside, and does not paint them. ai-task escapes each one
+  that no backslash precedes, on every model, so that they are painted; `escape_brackets = false` is for a model whose server
+  reads none.
+- The rewrite waits [its turn](#the-queue) like any request, then the image waits its own, within one `gateway.timeout`.
+
 ### The Model A Task Runs On
 
 The model is the one `--model` names, else the one `models.<task>` names, whatever capabilities it
@@ -242,6 +271,9 @@ The line gives the seed; an image counts no tokens:
 images/cover.png model=flux-3-image-klein seed=1390849818 time=19.6s swap
 ```
 
+When the configuration gives [a form](#the-form-of-a-prompt) to the model's prompt, the line adds the language model that wrote it,
+`rewriter=qwen4-35b-a3b-basalt`, and the record holds the tokens it took.
+
 An image is kept only when the answer says it ran the prompt and the seed sent, on the files of the model
 asked. When it is written and its recipe cannot be, the run fails and says so.
 
@@ -276,6 +308,9 @@ asked. When it is written and its recipe cannot be, the run fails and says so.
 
 `build` is the folder of the `sd-server` program in the model's `cmd`, `null` when it runs another program.
 The files are named without their folders.
+
+`generation_info` holds the prompt as it was sent. When it was rewritten, `rewrite` holds the caller's own and the language model:
+`{"prompt": "A shop sign that reads OPEN (24 h)", "model": "qwen4-35b-a3b-basalt"}`. An image made again is not rewritten again.
 
 With the same build and the same files, FLUX.3 Image Klein gives the same PNG byte for byte. A recipe whose
 model the gateway no longer serves is refused: another model would make another image.

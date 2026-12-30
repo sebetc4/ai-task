@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use toml::Spanned;
 
 use crate::domain::config::{Config, DEFAULT_TIMEOUT, TASKS};
+use crate::domain::form::{Form, JSON_PROMPT, OWN_FIELDS, PROMPT};
+use crate::domain::text;
 use crate::infrastructure::xdg;
 
 const REQUIRED: [(&str, &str); 2] = [
@@ -41,6 +45,21 @@ struct File {
     paths: Paths,
     #[serde(default)]
     models: BTreeMap<Spanned<String>, String>,
+    #[serde(default)]
+    prompts: BTreeMap<String, FormIn>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FormIn {
+    model: Option<String>,
+    instructions: Spanned<String>,
+    message: Option<Spanned<String>>,
+    schema: Option<Spanned<String>>,
+    field: Option<Spanned<String>>,
+    max_tokens: Option<NonZeroU32>,
+    request: Option<Spanned<Map<String, Value>>>,
+    escape_brackets: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -109,6 +128,51 @@ fn parse(text: &str, home: &Path) -> Result<Config> {
             .map(|dir| resolve(dir, "paths.allowed"))
             .collect::<Result<_>>()?,
         models: models(file.models, text)?,
+        prompts: file
+            .prompts
+            .into_iter()
+            .map(|(model, form)| Ok((model, form_of(form, text, home)?)))
+            .collect::<Result<_>>()?,
+    })
+}
+
+fn form_of(form: FormIn, text: &str, home: &Path) -> Result<Form> {
+    let resolve = |value: &Spanned<String>, key: &str| resolve(value, key, text, home);
+    let refuse = |at: usize, why: String| anyhow!("line {}: {why}", line_of(at, text));
+    if let Some(message) = &form.message
+        && ![PROMPT, JSON_PROMPT]
+            .iter()
+            .any(|prompt| message.get_ref().contains(prompt))
+    {
+        let why = format!("`message` holds neither `{PROMPT}` nor `{JSON_PROMPT}`, so no prompt");
+        return Err(refuse(message.span().start, why));
+    }
+    if let (Some(field), None) = (&form.field, &form.schema) {
+        let why = "`field` is one of the JSON that a `schema` asks, and there is none".to_owned();
+        return Err(refuse(field.span().start, why));
+    }
+    if let Some(request) = &form.request
+        && let Some(own) = OWN_FIELDS
+            .iter()
+            .find(|own| request.get_ref().contains_key(**own))
+    {
+        let why = format!("`request` holds `{own}`, which ai-task writes itself");
+        return Err(refuse(request.span().start, why));
+    }
+    Ok(Form {
+        instructions: resolve(&form.instructions, "instructions")?,
+        schema: form
+            .schema
+            .map(|schema| resolve(&schema, "schema"))
+            .transpose()?,
+        model: form.model,
+        message: form
+            .message
+            .map_or_else(|| PROMPT.to_owned(), Spanned::into_inner),
+        field: form.field.map(Spanned::into_inner),
+        max_tokens: form.max_tokens.map_or(text::MAX_TOKENS, NonZeroU32::get),
+        request: form.request.map(Spanned::into_inner).unwrap_or_default(),
+        escape_brackets: form.escape_brackets.unwrap_or(true),
     })
 }
 
@@ -189,6 +253,19 @@ allowed = ["~/library", "/srv/docs"]
 
 [models]
 image = "flux"
+
+[prompts.ideogram-4]
+model = "writer"
+instructions = "~/prompts/caption.txt"
+message = "Ratio: {ratio}\nIdea: {prompt}"
+schema = "/srv/caption.json"
+field = "caption"
+max_tokens = 2048
+request = { temperature = 1.0 }
+escape_brackets = false
+
+[prompts."flux-2.1"]
+instructions = "/srv/flux.txt"
 "#,
         )
         .unwrap();
@@ -206,6 +283,37 @@ image = "flux"
                     PathBuf::from("/srv/docs")
                 ],
                 models: [("image".to_string(), "flux".to_string())].into(),
+                prompts: [
+                    (
+                        "ideogram-4".to_owned(),
+                        Form {
+                            model: Some("writer".to_owned()),
+                            instructions: PathBuf::from("/home/someone/prompts/caption.txt"),
+                            message: "Ratio: {ratio}\nIdea: {prompt}".to_owned(),
+                            schema: Some(PathBuf::from("/srv/caption.json")),
+                            field: Some("caption".to_owned()),
+                            max_tokens: 2048,
+                            request: [("temperature".to_owned(), Value::from(1.0))]
+                                .into_iter()
+                                .collect(),
+                            escape_brackets: false,
+                        }
+                    ),
+                    (
+                        "flux-2.1".to_owned(),
+                        Form {
+                            model: None,
+                            instructions: PathBuf::from("/srv/flux.txt"),
+                            message: "{prompt}".to_owned(),
+                            schema: None,
+                            field: None,
+                            max_tokens: 32_000,
+                            request: Map::new(),
+                            escape_brackets: true,
+                        }
+                    ),
+                ]
+                .into(),
             }
         );
     }
@@ -220,7 +328,28 @@ image = "flux"
 
         assert!(config.allowed.is_empty());
         assert!(config.models.is_empty());
+        assert!(config.prompts.is_empty());
         assert_eq!(config.timeout, DEFAULT_TIMEOUT);
+    }
+
+    #[test]
+    fn a_form_that_could_ask_for_no_prompt_is_refused_with_its_line() {
+        for (key, told) in [
+            ("message = \"Idea: {promt}\"", "`{prompt}`"),
+            ("field = \"caption\"", "`schema`"),
+            ("request = { temperature = 1, model = \"x\" }", "`model`"),
+            ("request = { stream = true }", "`stream`"),
+            ("max_tokens = 0", "nonzero"),
+            ("instruction = \"/i\"", "`instruction`"),
+            ("schema = \"caption.json\"", "`schema`"),
+        ] {
+            let err = parse_err(&format!(
+                "[gateway]\nmanager = \"/m\"\nkey_file = \"/k\"\n[prompts.flux]\ninstructions = \"/i\"\n{key}\n"
+            ));
+
+            assert!(err.contains("line 6"), "{key}: {err}");
+            assert!(err.contains(told), "{key}: {err}");
+        }
     }
 
     #[test]

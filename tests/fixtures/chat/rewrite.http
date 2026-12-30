@@ -1,0 +1,8 @@
+HTTP/1.0 200 OK
+Content-Length: 891
+Content-Type: application/json
+Date: Wed, 30 Dec 2026 12:22:46 GMT
+Server: BaseHTTP/0.6 Python/3.13.12
+X-Request-Id: chatcmpl-c944f297dec440cf9a983441
+
+{"id": "chatcmpl-c944f297dec440cf9a983441", "object": "chat.completion", "created": 1798633365, "model": "qwen4-35b-a3b-basalt", "choices": [{"index": 0, "message": {"role": "assistant", "content": "{\"rewritten_prompt\": \"A glowing neon shop sign reading \\\"OPEN (24 h)\\\" mounted on a dark storefront wall at night\"}"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 97, "completion_tokens": 30, "total_tokens": 127, "prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 0}}, "timings": {"cache_n": 0, "prompt_n": 97, "prompt_ms": 50.2, "prompt_per_token_ms": 0.518, "prompt_per_second": 1932.3, "predicted_n": 30, "predicted_ms": 103.4, "predicted_per_token_ms": 3.447, "predicted_per_second": 290.1, "read_ms": 50.0, "read_per_second": 1940.0, "decode_windows": 14, "decode_window_tokens": 30, "draft_n": 33, "draft_n_accepted": 17}}

@@ -2,7 +2,7 @@
 
 ## 0.3.0 — unreleased
 
-The edit of a photograph, on a model of the same machine.
+The edit of a photograph, on a model of the same machine, and a prompt put in the form its image model takes.
 
 - `ai-task image edit --image <IMAGE> --instruction <FILE> --out <PNG>` changes a JPEG, a PNG or a WebP as an instruction
   says, with `--model`, `--size`, `--seed`, `--priority` and `--force`. `--recipe` in place of `--instruction` makes an edit
@@ -13,6 +13,10 @@ The edit of a photograph, on a model of the same machine.
 - An edit is kept only when the answer says it read the photograph and made the size asked: sd-server answers with an image
   made from the instruction alone when it cannot read one.
 - `models.edit` sets the model of an edit in the configuration, and the record names its runs `edit`.
+- `[prompts.<MODEL>]` in the configuration has a language model rewrite the prompt of `image generate` in the form an image model
+  takes, by its publisher's instructions, before the image. The recipe keeps the caller's prompt beside the one sent.
+- The brackets of a prompt, `( )` and `[ ]`, are escaped, so that they are painted: `sd-server` read them as the weight of the
+  words inside, and a text such as `OPEN (24 h)` lost its own. A prompt that set such weights on purpose no longer does.
 
 ## 0.2.1 — 2026-12-29
 

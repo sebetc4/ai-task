@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use serde_json::{Map, Value};
 
 use crate::domain::model::{Tokens, check_answering_model};
 use crate::domain::text::{Answer, OneRequestFailed, Prompt};
@@ -15,12 +16,14 @@ pub const ANSWER_LIMIT: usize = 16 << 20;
 #[derive(Serialize)]
 struct Body<'a> {
     model: &'a str,
-    messages: [Message<'a>; 1],
+    messages: Vec<Message<'a>>,
     max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<ResponseFormat<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'static str>,
+    #[serde(flatten)]
+    request: &'a Map<String, Value>,
 }
 
 #[derive(Serialize)]
@@ -84,12 +87,17 @@ pub fn body(model: &str, prompt: &Prompt) -> Result<Vec<u8>> {
         .as_deref()
         .map(serde_json::from_str)
         .transpose()?;
+    let system = prompt.system.as_deref().map(|system| Message {
+        role: "system",
+        content: Content::Text(system),
+    });
+    let user = Message {
+        role: "user",
+        content,
+    };
     Ok(serde_json::to_vec(&Body {
         model,
-        messages: [Message {
-            role: "user",
-            content,
-        }],
+        messages: system.into_iter().chain([user]).collect(),
         max_tokens: prompt.max_tokens,
         response_format: schema.map(|schema| ResponseFormat::JsonSchema {
             json_schema: NamedSchema {
@@ -99,6 +107,7 @@ pub fn body(model: &str, prompt: &Prompt) -> Result<Vec<u8>> {
             },
         }),
         reasoning_effort: (!prompt.reasoning).then_some("none"),
+        request: &prompt.request,
     })?)
 }
 
@@ -198,7 +207,6 @@ fn without_reasoning_left(content: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
 
     use super::*;
     use crate::domain::text::Image;
@@ -220,11 +228,13 @@ mod tests {
 
     fn asked(reasoning: bool, max_tokens: u32) -> Prompt {
         Prompt {
+            system: None,
             message: "a text\n\nan instruction".to_owned(),
             image: None,
             schema: None,
             reasoning,
             max_tokens,
+            request: Map::new(),
         }
     }
 
@@ -251,11 +261,13 @@ mod tests {
     fn a_texts_body_is_that_of_the_captured_request() {
         let sent = json_of(REASONING_REQUEST.as_bytes());
         let prompt = Prompt {
+            system: None,
             message: sent["messages"][0]["content"].as_str().unwrap().to_owned(),
             image: None,
             schema: None,
             reasoning: true,
             max_tokens: 32_000,
+            request: Map::new(),
         };
 
         assert_eq!(json_of(&body(MODEL, &prompt).unwrap()), sent);
@@ -276,11 +288,13 @@ mod tests {
         let (_, schema) = IMAGE_REQUEST.split_once(r#""schema": "#).unwrap();
         let (schema, _) = schema.split_once(r#"}}, "reasoning_effort""#).unwrap();
         let prompt = Prompt {
+            system: None,
             message: parts[1]["text"].as_str().unwrap().to_owned(),
             image: Some(Image::new(bytes).unwrap()),
             schema: Some(schema.to_owned()),
             reasoning: false,
             max_tokens: 32_000,
+            request: Map::new(),
         };
 
         let body = body(MODEL, &prompt).unwrap();

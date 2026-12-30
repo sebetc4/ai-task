@@ -76,6 +76,7 @@ are replaced by `<bin>`, `<state>`, `<builds>` and `<models>`, the manager's pro
 | `image/generations-flux.http` | `POST /v1/images/generations` at 256×256, seed 7: 200, `generation_info` being the program the image ran |
 | `image/replay-flux.http` | The same with the steps set, as a replay sends it: the same PNG byte for byte |
 | `image/generations-quoted.http` | The same route with a prompt that holds quotes, a backslash, letters outside ASCII and lines like the program's own |
+| `image/generations-rewritten.http` | The same route with the prompt of `chat/rewrite.http`, its brackets escaped |
 | `image/running-flux.http` | `GET /running`, 200: an embedding model and FLUX.3 Image Klein, both `ready` |
 
 From sd-server `master-1098-b521db4` behind llama-swap v277:
@@ -106,6 +107,7 @@ test:
 |---|---|
 | `chat/reasoning.http` | `POST /v1/chat/completions` with a text and an instruction: 200, the reasoning apart in `reasoning_content` |
 | `chat/image-and-schema.http` | The same with an image, a JSON Schema and `reasoning_effort` `none`: 200, a JSON document in `content` |
+| `chat/rewrite.http` | The same with a system message, a JSON Schema, a temperature and `chat_template_kwargs`: 200, a prompt for an image in the one field of the schema |
 | `chat/bound.http` | The same route, `max_tokens` 16: 200, `finish_reason` `length` |
 | `chat/schema-refused.http` | A schema whose type does not exist: 400 |
 | `chat/image-refused.http` | An image that is a text: 400 |

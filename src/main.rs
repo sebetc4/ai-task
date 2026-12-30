@@ -13,10 +13,11 @@ use signal_hook::iterator::Signals;
 
 use ai_task::application::Reached;
 use ai_task::application::embedding::embed;
-use ai_task::application::image::{Pick, generate};
+use ai_task::application::image::{Pick, generate, picked};
 use ai_task::application::text::Writer;
 use ai_task::domain::config::Config;
 use ai_task::domain::embedding;
+use ai_task::domain::form::Form;
 use ai_task::domain::image::{self, Request};
 use ai_task::domain::model::{Tokens, choose};
 use ai_task::domain::queue::Level;
@@ -26,7 +27,7 @@ use ai_task::infrastructure::deadline::Deadline;
 use ai_task::infrastructure::files::{Allowed, Output, read_input, refuse_inputs_as_outputs};
 use ai_task::infrastructure::gateway::{Gateway, REST_WAIT};
 use ai_task::infrastructure::queue::{self, Asking, TaskTurns, Ticket};
-use ai_task::infrastructure::recipe::{self, Original, Replay};
+use ai_task::infrastructure::recipe::{self, Original, Replay, Rewrite};
 use ai_task::infrastructure::record;
 use ai_task::infrastructure::relay::{HOLD, Relay};
 use ai_task::infrastructure::text_files::{self, Request as TextRequest};
@@ -209,16 +210,23 @@ fn stop_gateway() -> Result<String> {
 fn settings() -> Result<(Config, Allowed)> {
     let (config, config_path) = configuration()?;
     let working = std::env::current_dir().context("cannot read the working directory")?;
-    let allowed = Allowed::new(&working, &config.allowed, &[&config.key_file, &config_path])?;
+    let forms = config.prompts.values();
+    let never_touched: Vec<&Path> = forms
+        .flat_map(|form| [Some(&form.instructions), form.schema.as_ref()])
+        .flatten()
+        .chain([&config.key_file, &config_path])
+        .map(PathBuf::as_path)
+        .collect();
+    let allowed = Allowed::new(&working, &config.allowed, &never_touched)?;
     Ok((config, allowed))
 }
 
 fn make_image(command: &Generate, start: Instant, reached: &mut Reached) -> Result<Done> {
     let (config, allowed) = settings()?;
-    let (request, recipe_model) = match &command.recipe {
+    let (request, recipe_model, rewrite) = match &command.recipe {
         Some(recipe) => {
             let replay = read_recipe(recipe, sd_server::GENERATIONS, "prompt", &allowed)?;
-            (replay.request, Some(replay.model))
+            (replay.request, Some(replay.model), replay.rewrite)
         }
         None => {
             let request = Request {
@@ -228,7 +236,7 @@ fn make_image(command: &Generate, start: Instant, reached: &mut Reached) -> Resu
                 steps: None,
                 photograph: None,
             };
-            (request, None)
+            (request, None, None)
         }
     };
     let run = ImageRun {
@@ -239,8 +247,9 @@ fn make_image(command: &Generate, start: Instant, reached: &mut Reached) -> Resu
         recipe_model,
         priority: command.priority,
         original: None,
+        rewrite,
     };
-    run.make(&request, &config, &allowed, start, reached)
+    run.make(request, &config, &allowed, start, reached)
 }
 
 fn edit_photograph(command: &Edit, start: Instant, reached: &mut Reached) -> Result<Done> {
@@ -287,8 +296,9 @@ fn edit_photograph(command: &Edit, start: Instant, reached: &mut Reached) -> Res
         recipe_model,
         priority: command.priority,
         original: Some(original),
+        rewrite: None,
     };
-    run.make(&request, &config, &allowed, start, reached)
+    run.make(request, &config, &allowed, start, reached)
 }
 
 fn read_prompt(path: &Path, what: &str, allowed: &Allowed) -> Result<String> {
@@ -313,12 +323,14 @@ struct ImageRun<'a> {
     recipe_model: Option<String>,
     priority: Option<Level>,
     original: Option<Original>,
+    /// Of the recipe.
+    rewrite: Option<Rewrite>,
 }
 
 impl ImageRun<'_> {
     fn make(
-        &self,
-        request: &Request,
+        self,
+        mut request: Request,
         config: &Config,
         allowed: &Allowed,
         start: Instant,
@@ -339,7 +351,41 @@ impl ImageRun<'_> {
         };
         let gateway = Gateway::locate_or_start(config, || state::dir(var))?;
         let turns = turns(&gateway, task, self.priority, Level::Normal, out);
-        let generated = generate(&gateway, &turns, pick, request, reached)?;
+        let model = picked(&gateway, pick, request.task())?;
+        let mut rewrite = self.rewrite;
+        let mut figures = Vec::new();
+        // A recipe holds the prompt as it was sent, and an edit's instruction goes as written.
+        if self.recipe_model.is_none() && request.photograph.is_none() {
+            let form = config.prompts.get(&model.id);
+            if let Some(form) = form {
+                let asked = form_prompt(form, &model.id, &request)?;
+                let setting = form
+                    .model
+                    .as_deref()
+                    .or(config.models.get(text::TASK).map(String::as_str));
+                let written = Writer::choose(&gateway, setting, false)?
+                    .write(&gateway, &turns, &asked, reached)?;
+                let prompt = form.prompt_in(&written.text).with_context(|| {
+                    format!(
+                        "model `{}` did not put the prompt in the form `{}` takes, and no image was \
+                         asked: run the command again",
+                        written.model, model.id
+                    )
+                })?;
+                figures.push(("rewriter", written.model.clone()));
+                rewrite = Some(Rewrite {
+                    prompt: std::mem::replace(&mut request.prompt, prompt),
+                    model: written.model,
+                });
+            }
+            if form.is_none_or(|form| form.escape_brackets) {
+                let escaped = image::with_brackets_escaped(&request.prompt);
+                // Longer than the one checked, and its recipe is read under the same bound.
+                request.prompt = image::checked_prompt(&escaped, "prompt")?.to_owned();
+            }
+        }
+        figures.push(("seed", request.seed.to_string()));
+        let generated = generate(&gateway, &turns, &model, &request, reached)?;
         let answer = &generated.answer;
         image_out.write_with(|file| base64::decode(answer.png_base64.as_bytes(), file))?;
         let recipe = recipe::to_json(
@@ -347,6 +393,7 @@ impl ImageRun<'_> {
             generated.build.as_deref(),
             &answer.info,
             self.original.as_ref(),
+            rewrite.as_ref(),
         )?;
         recipe_out.write(&recipe).with_context(|| {
             format!(
@@ -357,12 +404,45 @@ impl ImageRun<'_> {
         Ok(Done {
             path: out.to_owned(),
             model: generated.model,
-            figures: vec![("seed", request.seed.to_string())],
+            figures,
             time: start.elapsed(),
             swap: generated.swap,
             waited: reached.waited,
         })
     }
+}
+
+/// What a language model is asked, to put the prompt of `request` in the form `model` takes.
+fn form_prompt(form: &Form, model: &str, request: &Request) -> Result<Prompt> {
+    let read = |path: &Path, key: &str| -> Result<String> {
+        let what = format!(
+            "{}, the `{key}` of `prompts.{model}` in the configuration",
+            path.display()
+        );
+        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {what}"))?;
+        if text.trim().is_empty() {
+            bail!("{what}, is empty");
+        }
+        Ok(text)
+    };
+    let schema = match &form.schema {
+        None => None,
+        Some(path) => {
+            let schema = read(path, "schema")?;
+            text_files::check_schema(&schema)
+                .with_context(|| format!("the schema {} is refused", path.display()))?;
+            Some(schema)
+        }
+    };
+    Ok(Prompt {
+        system: Some(read(&form.instructions, "instructions")?),
+        message: form.message(&request.prompt, request.size),
+        image: None,
+        schema,
+        reasoning: true,
+        max_tokens: form.max_tokens,
+        request: form.request.clone(),
+    })
 }
 
 fn recipe_path(out: &Path) -> PathBuf {
@@ -606,6 +686,7 @@ impl<'a> TextRun<'a> {
         } = *self;
         let text = read_text(&request.text, allowed, text::TEXT_LIMIT)?;
         let prompt = Prompt {
+            system: None,
             message: text::message(&text, &self.instruction).with_context(|| {
                 format!(
                     "the text {} or the instruction {} is refused",
@@ -623,6 +704,7 @@ impl<'a> TextRun<'a> {
             schema: self.schema.clone(),
             reasoning: !command.no_reasoning,
             max_tokens: command.max_tokens,
+            request: Default::default(),
         };
         let output = Output::open(&request.out, allowed, command.force)?;
         let (gateway, writer) = match &mut self.writer {

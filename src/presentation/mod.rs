@@ -13,6 +13,7 @@ use crate::domain::image::{Size, edit_size};
 use crate::domain::model::{Model, Tokens};
 use crate::domain::queue::{Demand, Level, Queue, State};
 use crate::domain::session::Account;
+use crate::domain::text;
 
 const FAILURE: u8 = 1;
 
@@ -140,7 +141,7 @@ pub struct GenerateText {
     #[arg(long)]
     pub no_reasoning: bool,
     /// The most tokens an answer may take, its reasoning included; one that needs more fails
-    #[arg(long, value_name = "N", default_value_t = 32_000, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, value_name = "N", default_value_t = text::MAX_TOKENS, value_parser = clap::value_parser!(u32).range(1..))]
     pub max_tokens: u32,
     /// `interactive` when someone waits for it at the screen, `normal`, or `background`, which waits
     /// for its turn as long as it takes [default: the level of the session it is started in, or

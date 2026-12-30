@@ -1,6 +1,7 @@
 use std::fmt;
 
 use anyhow::{Result, bail};
+use serde_json::{Map, Value};
 
 use crate::domain::model::Tokens;
 
@@ -17,6 +18,8 @@ pub const INSTRUCTION_LIMIT: u64 = 64 << 10;
 pub const SCHEMA_LIMIT: u64 = 64 << 10;
 
 pub const IMAGE_LIMIT: u64 = 8 << 20;
+
+pub const MAX_TOKENS: u32 = 32_000;
 
 /// Some 7,000 requests.
 pub const REQUESTS_LIMIT: u64 = 1 << 20;
@@ -42,6 +45,7 @@ impl Image {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
+    pub system: Option<String>,
     pub message: String,
     pub image: Option<Image>,
     /// JSON as its file writes it: a model gives an object's fields in the order of its schema.
@@ -49,6 +53,8 @@ pub struct Prompt {
     pub reasoning: bool,
     /// The reasoning's tokens included.
     pub max_tokens: u32,
+    /// Sent as they are, beside the fields ai-task writes.
+    pub request: Map<String, Value>,
 }
 
 /// The text comes first: a grading was judged in that order.

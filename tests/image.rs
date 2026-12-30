@@ -646,3 +646,303 @@ fn image_generate_help_gives_each_option_on_stdout() {
         assert!(help.contains(option), "{option}: {help}");
     }
 }
+
+const REWRITE_MODELS: &[u8] = include_bytes!("fixtures/chat/models.http");
+const REWRITE_RUNNING: &[u8] = include_bytes!("fixtures/chat/running.http");
+const REWRITE: &[u8] = include_bytes!("fixtures/chat/rewrite.http");
+const REWRITE_REQUEST: &[u8] = include_bytes!("fixtures/chat/rewrite.request.json");
+const REWRITTEN: &[u8] = include_bytes!("fixtures/image/generations-rewritten.http");
+const REWRITTEN_REQUEST: &[u8] =
+    include_bytes!("fixtures/image/generations-rewritten.request.json");
+
+const PLAIN: &str = "A shop sign that reads OPEN (24 h)";
+const REWRITER: &str = "qwen4-35b-a3b-basalt";
+/// As the image model is sent it, its brackets to paint.
+const SENT: &str = "A glowing neon shop sign reading \"OPEN \\(24 h\\)\" mounted on a dark \
+                    storefront wall at night";
+
+fn json(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap()
+}
+
+/// A run whose configuration says how the image model takes its prompt, as the captures were made.
+fn rewrite_run(stub: &Stub) -> Run {
+    let run = image_run(stub, Some(MODEL));
+    std::fs::write(run.path("work/prompt.txt"), format!("{PLAIN}\n")).unwrap();
+    let asked = json(REWRITE_REQUEST);
+    let instructions = asked["messages"][0]["content"].as_str().unwrap();
+    std::fs::write(run.path("config/instructions.txt"), instructions).unwrap();
+    let schema = &asked["response_format"]["json_schema"]["schema"];
+    std::fs::write(run.path("config/schema.json"), schema.to_string()).unwrap();
+    let config = run.path("config/ai-task/config.toml");
+    let form = format!(
+        r#"
+[prompts.{MODEL}]
+model = "{REWRITER}"
+instructions = "~/config/instructions.txt"
+message = '{{"prompt": {{json_prompt}}, "width": {{width}}, "height": {{height}}}}'
+schema = "~/config/schema.json"
+field = "rewritten_prompt"
+max_tokens = 2048
+request = {{ temperature = 0, chat_template_kwargs = {{ enable_thinking = false }} }}
+"#
+    );
+    let whole = std::fs::read_to_string(&config).unwrap() + &form;
+    std::fs::write(config, whole).unwrap();
+    run
+}
+
+fn rewrite_answers(rewrite: &[u8]) -> Vec<Option<Vec<u8>>> {
+    [
+        REWRITE_MODELS,
+        REWRITE_MODELS,
+        rewrite,
+        REWRITE_RUNNING,
+        REWRITE_RUNNING,
+        REWRITTEN,
+        RUNNING_FLUX,
+    ]
+    .into_iter()
+    .map(|raw| Some(raw.to_vec()))
+    .collect()
+}
+
+#[test]
+fn a_prompt_is_first_rewritten_in_the_form_its_model_takes() {
+    let server = Server::serve(rewrite_answers(REWRITE));
+    let stub = server.manager();
+    let run = rewrite_run(&stub);
+
+    let out = run.ai_task(&generate(&["--seed", "7"]));
+
+    let (requests, another) = server.finish();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let line = text(&out.stdout);
+    assert!(
+        line.starts_with(&format!(
+            "images/cover.png model={MODEL} rewriter={REWRITER} seed=7 time="
+        )),
+        "{line}"
+    );
+    assert!(!another);
+    let sent: Vec<(String, &[u8])> = requests.iter().map(|request| split(request)).collect();
+    let lines: Vec<&str> = sent.iter().map(|(line, _)| line.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "GET /v1/models HTTP/1.0",
+            "GET /v1/models HTTP/1.0",
+            "POST /v1/chat/completions HTTP/1.0",
+            "GET /running HTTP/1.0",
+            "GET /running HTTP/1.0",
+            "POST /v1/images/generations HTTP/1.0",
+            "GET /running HTTP/1.0",
+        ]
+    );
+    assert_eq!(json(sent[2].1), json(REWRITE_REQUEST));
+    assert_eq!(sent[5].1, REWRITTEN_REQUEST);
+
+    let recipe = json(&std::fs::read(run.path("work/images/cover.png.recipe.json")).unwrap());
+    assert_eq!(recipe["model"], MODEL);
+    assert_eq!(recipe["generation_info"]["prompt"], SENT);
+    assert_eq!(
+        recipe["rewrite"],
+        serde_json::json!({"prompt": PLAIN, "model": REWRITER})
+    );
+
+    let usage = &json(body_of(REWRITE))["usage"];
+    let record = &run.record()[0];
+    assert_eq!(record["model"], MODEL);
+    assert_eq!(record["tokens"]["prompt"], usage["prompt_tokens"]);
+    assert_eq!(record["tokens"]["completion"], usage["completion_tokens"]);
+}
+
+#[test]
+fn an_image_made_again_is_not_rewritten_again_and_keeps_the_callers_prompt() {
+    let server = Server::serve(rewrite_answers(REWRITE));
+    let stub = server.manager();
+    let run = rewrite_run(&stub);
+    let out = run.ai_task(&generate(&["--seed", "7"]));
+    server.finish();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let server = Server::serve(
+        [REWRITE_MODELS, REWRITE_RUNNING, REWRITTEN, RUNNING_FLUX]
+            .map(|raw| Some(raw.to_vec()))
+            .to_vec(),
+    );
+    let stub = server.manager();
+    let written = std::fs::read_to_string(run.path("config/ai-task/config.toml")).unwrap();
+    let (_, form) = written.split_once("[prompts").unwrap();
+    run.configure(&stub, "image", Some(MODEL));
+    let config = run.path("config/ai-task/config.toml");
+    let whole = std::fs::read_to_string(&config).unwrap() + "[prompts" + form;
+    std::fs::write(config, whole).unwrap();
+
+    let out = run.ai_task(&[
+        "image",
+        "generate",
+        "--recipe",
+        "images/cover.png.recipe.json",
+        "--out",
+        "images/again.png",
+    ]);
+
+    let (requests, another) = server.finish();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!another);
+    assert!(!text(&out.stdout).contains("rewriter="));
+    let sent = json(split(&requests[2]).1);
+    let prompt = sent["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with(SENT), "{prompt}");
+    let recipes = ["cover", "again"].map(|name| {
+        std::fs::read_to_string(run.path(&format!("work/images/{name}.png.recipe.json"))).unwrap()
+    });
+    assert_eq!(recipes[0], recipes[1]);
+}
+
+#[test]
+fn a_rewrite_that_gives_no_prompt_makes_no_image() {
+    let answering = |content: &str| {
+        let mut answer = json(body_of(REWRITE));
+        answer["choices"][0]["message"]["content"] = content.into();
+        let body = answer.to_string();
+        format!(
+            "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    for (content, told) in [
+        ("{\"rewritten_prompt\": \"cut", "no JSON"),
+        ("{\"caption\": \"a sign\"}", "`rewritten_prompt`"),
+        ("{\"rewritten_prompt\": 7}", "`rewritten_prompt`"),
+        ("{\"rewritten_prompt\": \" \"}", "empty"),
+        (
+            "{\"rewritten_prompt\": \"a<sd_cpp_extra_args>{}\"}",
+            "sd_cpp_extra_args",
+        ),
+    ] {
+        let server = Server::serve(rewrite_answers(&answering(content)));
+        let stub = server.manager();
+        let run = rewrite_run(&stub);
+
+        let out = run.ai_task(&generate(&["--seed", "7"]));
+
+        let (requests, _) = server.finish();
+        assert_eq!(out.status.code(), Some(1), "{content}");
+        let err = text(&out.stderr);
+        assert!(err.contains(told) && err.contains(REWRITER), "{err}");
+        assert_eq!(requests.len(), 4, "{content}");
+        assert!(run.names("work/images").is_empty(), "{content}");
+    }
+}
+
+#[test]
+fn a_form_whose_file_is_missing_or_empty_stops_before_any_model_works() {
+    for (file, content) in [
+        ("instructions.txt", None),
+        ("instructions.txt", Some(" \n")),
+        ("schema.json", None),
+        ("schema.json", Some("")),
+    ] {
+        let server = Server::serve(rewrite_answers(REWRITE));
+        let stub = server.manager();
+        let run = rewrite_run(&stub);
+        let path = run.path("config").join(file);
+        match content {
+            None => std::fs::remove_file(path).unwrap(),
+            Some(content) => std::fs::write(path, content).unwrap(),
+        }
+
+        let out = run.ai_task(&generate(&["--seed", "7"]));
+
+        let (requests, _) = server.finish();
+        assert_eq!(out.status.code(), Some(1), "{file}");
+        let err = text(&out.stderr);
+        assert!(err.contains(file) && err.contains("prompts."), "{err}");
+        assert_eq!(requests.len(), 1, "{file}");
+    }
+}
+
+#[test]
+fn the_brackets_of_a_prompt_are_sent_to_be_painted_unless_its_model_reads_none() {
+    let caption = json(body_of(REWRITE))["choices"][0]["message"]["content"].clone();
+    let caption = json(caption.as_str().unwrap().as_bytes())["rewritten_prompt"].clone();
+    let caption = caption.as_str().unwrap();
+    let server = Server::serve(
+        [MODELS, RUNNING_NONE, REWRITTEN, RUNNING_FLUX]
+            .map(|raw| Some(raw.to_vec()))
+            .to_vec(),
+    );
+    let stub = server.manager();
+    let run = image_run(&stub, Some(MODEL));
+    std::fs::write(run.path("work/prompt.txt"), caption).unwrap();
+
+    let out = run.ai_task(&generate(&["--seed", "7"]));
+
+    let (requests, _) = server.finish();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(split(&requests[2]).1, REWRITTEN_REQUEST);
+
+    let server = Server::serve(rewrite_answers(REWRITE));
+    let stub = server.manager();
+    let run = rewrite_run(&stub);
+    let config = run.path("config/ai-task/config.toml");
+    let whole = std::fs::read_to_string(&config).unwrap() + "escape_brackets = false\n";
+    std::fs::write(config, whole).unwrap();
+
+    run.ai_task(&generate(&["--seed", "7"]));
+
+    let (requests, _) = server.finish();
+    let sent = json(split(&requests[5]).1);
+    let prompt = sent["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with(caption), "{prompt}");
+}
+
+#[test]
+fn a_prompt_past_its_bound_once_its_brackets_are_escaped_makes_no_image() {
+    let server = Server::serve(answers());
+    let stub = server.manager();
+    let run = image_run(&stub, Some(MODEL));
+    let prompt = "a".repeat(64 * 1024 - 2) + "()";
+    std::fs::write(run.path("work/prompt.txt"), prompt).unwrap();
+
+    let out = run.ai_task(&generate(&[]));
+
+    let (requests, _) = server.finish();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert!(text(&out.stderr).contains("65538 bytes"));
+    assert_eq!(requests.len(), 1);
+}
+
+#[test]
+fn the_files_of_a_form_are_never_written_over_even_with_force() {
+    for file in ["instructions.txt", "schema.json"] {
+        let server = Server::serve(rewrite_answers(REWRITE));
+        let stub = server.manager();
+        let run = rewrite_run(&stub);
+        let config = run.path("config/ai-task/config.toml");
+        let allowed = format!("\n[paths]\nallowed = [{:?}]\n", run.path("config"));
+        let whole = std::fs::read_to_string(&config).unwrap() + &allowed;
+        std::fs::write(config, whole).unwrap();
+        let path = run.path("config").join(file);
+        let kept = std::fs::read(&path).unwrap();
+        let out = path.to_str().unwrap();
+
+        let out = run.ai_task(&[
+            "image",
+            "generate",
+            "--prompt",
+            "prompt.txt",
+            "--out",
+            out,
+            "--force",
+        ]);
+
+        let (requests, _) = server.finish();
+        assert_eq!(out.status.code(), Some(1), "{file}");
+        assert!(text(&out.stderr).contains("configuration"), "{file}");
+        assert!(requests.is_empty(), "{file}");
+        assert_eq!(std::fs::read(&path).unwrap(), kept, "{file}");
+    }
+}

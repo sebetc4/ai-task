@@ -27,11 +27,19 @@ impl Original {
     }
 }
 
+/// The prompt a caller gave, before a language model put it in the form the image model takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rewrite {
+    pub prompt: String,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replay {
     pub model: String,
     pub request: Request,
     pub original: Option<Original>,
+    pub rewrite: Option<Rewrite>,
 }
 
 /// `route` is the one the command asks: a recipe made on another is another command's.
@@ -56,6 +64,7 @@ pub fn read(text: &[u8], route: &str) -> Result<Replay> {
         .map_err(|err| anyhow!("the recipe's size is refused: {err}"))?;
     Ok(Replay {
         original: recipe.photograph,
+        rewrite: recipe.rewrite,
         model: recipe.model,
         request: Request {
             prompt: info.prompt,
@@ -73,6 +82,7 @@ struct RecipeIn {
     model: String,
     route: String,
     photograph: Option<Original>,
+    rewrite: Option<Rewrite>,
     generation_info: InfoIn,
 }
 
@@ -97,6 +107,8 @@ struct Recipe<'a> {
     route: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     photograph: Option<&'a Original>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rewrite: Option<&'a Rewrite>,
     generation_info: Value,
 }
 
@@ -105,6 +117,7 @@ pub fn to_json(
     build: Option<&str>,
     info: &Value,
     original: Option<&Original>,
+    rewrite: Option<&Rewrite>,
 ) -> Result<Vec<u8>> {
     // Without their folders, which are this machine's.
     let models: Value = model_files(info)
@@ -118,6 +131,7 @@ pub fn to_json(
             None => GENERATIONS,
         },
         photograph: original,
+        rewrite,
         generation_info: json!({
             "prompt": info["prompt"],
             "negative_prompt": info["negative_prompt"],
@@ -160,6 +174,7 @@ mod tests {
             Some("master-1307-0a45f1e"),
             &answer.info,
             None,
+            None,
         )
         .unwrap()
     }
@@ -170,7 +185,14 @@ mod tests {
 
     fn captured_edit() -> Vec<u8> {
         let (_, answer) = Answer::read(body_of(EDIT)).unwrap();
-        to_json("flux-3-image-klein", None, &answer.info, Some(&original())).unwrap()
+        to_json(
+            "flux-3-image-klein",
+            None,
+            &answer.info,
+            Some(&original()),
+            None,
+        )
+        .unwrap()
     }
 
     fn recipe_with(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
@@ -198,6 +220,7 @@ mod tests {
                     photograph: None,
                 },
                 original: None,
+                rewrite: None,
             }
         );
     }
@@ -356,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_recipe_without_a_build_says_null() {
-        let recipe = to_json("flux", None, &json!({}), None).unwrap();
+        let recipe = to_json("flux", None, &json!({}), None, None).unwrap();
         let doc: Value = serde_json::from_slice(&recipe).unwrap();
 
         assert_eq!(doc["build"], Value::Null);

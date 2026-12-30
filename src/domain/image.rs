@@ -156,6 +156,20 @@ pub fn checked_prompt<'a>(text: &'a str, what: &str) -> Result<&'a str> {
     Ok(prompt)
 }
 
+/// sd-server reads a bracket as the weight of the words inside, and paints it only after a backslash.
+pub fn with_brackets_escaped(prompt: &str) -> String {
+    let mut escaped = String::with_capacity(prompt.len());
+    let mut after_a_backslash = false;
+    for letter in prompt.chars() {
+        if matches!(letter, '(' | ')' | '[' | ']') && !after_a_backslash {
+            escaped.push('\\');
+        }
+        escaped.push(letter);
+        after_a_backslash = letter == '\\' && !after_a_backslash;
+    }
+    escaped
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Made {
     pub prompt: String,
@@ -407,6 +421,19 @@ mod tests {
             let err = format!("{:#}", checked_prompt(text, "prompt").unwrap_err());
 
             assert!(err.contains("`<sd_cpp_extra_args>`"), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn each_bracket_is_escaped_once() {
+        for (prompt, escaped) in [
+            ("OPEN (24 h) [B]", r"OPEN \(24 h\) \[B\]"),
+            (r"OPEN \(24 h\)", r"OPEN \(24 h\)"),
+            (r"a \\(b", r"a \\\(b"),
+            (r"((", r"\(\("),
+            ("no bracket {é}", "no bracket {é}"),
+        ] {
+            assert_eq!(with_brackets_escaped(prompt), escaped, "{prompt}");
         }
     }
 

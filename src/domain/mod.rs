@@ -1,5 +1,6 @@
 pub mod config;
 pub mod embedding;
+pub mod form;
 pub mod gateway;
 pub mod image;
 pub mod model;
