@@ -22,20 +22,35 @@ pub struct Answer {
     pub retry_after: Option<Duration>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct Content<'a> {
+    pub kind: &'a str,
+    pub bytes: &'a [u8],
+}
+
+impl<'a> Content<'a> {
+    pub fn json(bytes: &'a [u8]) -> Content<'a> {
+        Content {
+            kind: "application/json",
+            bytes,
+        }
+    }
+}
+
 /// One HTTP/1.0 request, to which llama-swap answers without chunks; `None` when no answer came
 /// before `deadline`.
 pub fn exchange(
     connection: Connection,
     path: &str,
-    json: Option<&[u8]>,
+    content: Option<Content>,
     deadline: Deadline,
     limit: usize,
 ) -> Result<Option<Answer>> {
     let Connection { stream, key } = connection;
-    let method = method(json);
+    let method = method(content);
     let host = address_of(&stream)?;
     let mut timed = DeadlineStream::new(&stream, deadline);
-    let sent = write_request(&mut timed, host, key.secret(), path, json);
+    let sent = write_request(&mut timed, host, key.secret(), path, content);
     drop(key);
     if let Err(err) = sent {
         if timed.expired {
@@ -79,8 +94,14 @@ pub fn send(connection: Connection, path: &str, json: &[u8], deadline: Deadline)
     let Connection { stream, key } = connection;
     let host = address_of(&stream)?;
     let mut timed = DeadlineStream::new(&stream, deadline);
-    let sent = write_request(&mut timed, host, key.secret(), path, Some(json))
-        .with_context(|| format!("cannot send POST {path} to the gateway"));
+    let sent = write_request(
+        &mut timed,
+        host,
+        key.secret(),
+        path,
+        Some(Content::json(json)),
+    )
+    .with_context(|| format!("cannot send POST {path} to the gateway"));
     let cut_short = match sent {
         // The gateway read nothing in time: it has no answer to give.
         Err(cause) if timed.expired => return Err(cause),
@@ -150,8 +171,8 @@ impl Write for DeadlineStream<'_> {
     }
 }
 
-fn method(json: Option<&[u8]>) -> &'static str {
-    match json {
+fn method(content: Option<Content>) -> &'static str {
+    match content {
         Some(_) => "POST",
         None => "GET",
     }
@@ -162,19 +183,19 @@ fn write_request(
     host: SocketAddr,
     key: &str,
     path: &str,
-    json: Option<&[u8]>,
+    content: Option<Content>,
 ) -> io::Result<()> {
-    let mut head = format!("{} {path} HTTP/1.0\r\nHost: {host}\r\n", method(json));
+    let mut head = format!("{} {path} HTTP/1.0\r\nHost: {host}\r\n", method(content));
     head.push_str("Authorization: Bearer ");
     head.push_str(key);
     head.push_str("\r\n");
-    if let Some(json) = json {
-        head.push_str("Content-Type: application/json\r\n");
-        head.push_str(&format!("Content-Length: {}\r\n", json.len()));
+    if let Some(Content { kind, bytes }) = content {
+        head.push_str(&format!("Content-Type: {kind}\r\n"));
+        head.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
     }
     head.push_str("\r\n");
     out.write_all(head.as_bytes())?;
-    out.write_all(json.unwrap_or_default())
+    out.write_all(content.map_or(&[], |content| content.bytes))
 }
 
 /// The bytes before the first blank line, then those already read after it. `whose` names them in an
@@ -573,7 +594,7 @@ mod tests {
             host,
             "sk-key",
             "/v1/chat/completions",
-            Some(b"{\"model\":\"m\"}"),
+            Some(Content::json(b"{\"model\":\"m\"}")),
         )
         .unwrap();
 

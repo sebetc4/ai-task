@@ -15,7 +15,7 @@ use crate::domain::image::{Made, Request};
 use crate::domain::model::Model;
 use crate::domain::text::{Answer as TextAnswer, Prompt};
 use crate::infrastructure::deadline::{Deadline, seconds};
-use crate::infrastructure::http::{self, Answer, Connection, Sent};
+use crate::infrastructure::http::{self, Answer, Connection, Content, Sent};
 use crate::infrastructure::{
     chat, key_file, llama_server, llama_swap, manager, queue, sd_server, sockets, state,
 };
@@ -185,8 +185,14 @@ impl<'a> Gateway<'a> {
         llama_swap::running(&body)
     }
 
-    pub fn post(&self, route: &str, model: &str, json: &[u8], limit: usize) -> Result<Vec<u8>> {
-        self.send(route, Some(json), Some(model), limit)
+    pub fn post(
+        &self,
+        route: &str,
+        model: &str,
+        content: Content,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        self.send(route, Some(content), Some(model), limit)
     }
 
     /// llama-swap passes a request it refuses as busy to no model: no work is done twice.
@@ -198,7 +204,7 @@ impl<'a> Gateway<'a> {
         limit: usize,
     ) -> Result<Vec<u8>> {
         loop {
-            let answer = self.exchange(route, Some(json), Some(model), limit)?;
+            let answer = self.exchange(route, Some(Content::json(json)), Some(model), limit)?;
             let Some(wait) = llama_swap::delay_if_busy(&answer) else {
                 return self.body_of_success(answer, route, Some(model));
             };
@@ -217,11 +223,11 @@ impl<'a> Gateway<'a> {
     fn send(
         &self,
         route: &str,
-        json: Option<&[u8]>,
+        content: Option<Content>,
         model: Option<&str>,
         limit: usize,
     ) -> Result<Vec<u8>> {
-        self.body_of_success(self.exchange(route, json, model, limit)?, route, model)
+        self.body_of_success(self.exchange(route, content, model, limit)?, route, model)
     }
 
     fn body_of_success(&self, answer: Answer, route: &str, model: Option<&str>) -> Result<Vec<u8>> {
@@ -239,13 +245,13 @@ impl<'a> Gateway<'a> {
     fn exchange(
         &self,
         route: &str,
-        json: Option<&[u8]>,
+        content: Option<Content>,
         model: Option<&str>,
         limit: usize,
     ) -> Result<Answer> {
         let deadline = self.deadline();
         let connection = self.connect()?;
-        http::exchange(connection, route, json, deadline, limit)?
+        http::exchange(connection, route, content, deadline, limit)?
             .ok_or_else(|| llama_swap::no_answer(route, model, deadline.budget()))
     }
 
@@ -293,7 +299,11 @@ impl ImageGateway for Gateway<'_> {
 
     fn generate(&self, model: &str, request: &Request) -> Result<(Made, sd_server::Answer)> {
         let body = sd_server::body(model, request)?;
-        let answer = self.post(sd_server::ROUTE, model, &body, sd_server::ANSWER_LIMIT)?;
+        let content = Content {
+            kind: &body.content_type,
+            bytes: &body.bytes,
+        };
+        let answer = self.post(body.route, model, content, sd_server::ANSWER_LIMIT)?;
         sd_server::Answer::read(&answer)
     }
 }

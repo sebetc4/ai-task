@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use ai_task::infrastructure::deadline::seconds;
+use ai_task::infrastructure::http::Content;
 use common::{Gateway as Server, KEY, Stub, body_of, busy, locate};
 
 const UNAUTHORIZED: &[u8] = include_bytes!("fixtures/gateway/unauthorized.http");
@@ -38,7 +39,7 @@ fn post(
     let config = stub.config(timeout);
 
     let result = locate(&config)
-        .and_then(|gateway| gateway.post(ROUTE, model, CHAT_REQUEST, limit))
+        .and_then(|gateway| gateway.post(ROUTE, model, Content::json(CHAT_REQUEST), limit))
         .map_err(|err| format!("{err:#}"));
 
     let (requests, another) = server.finish();
@@ -113,7 +114,7 @@ fn a_failure_the_gateways_log_explains_names_the_command_that_prints_it() {
         let config = stub.config(TIMEOUT);
 
         let err = locate(&config)
-            .and_then(|gateway| gateway.post(ROUTE, MODEL, CHAT_REQUEST, 1 << 20))
+            .and_then(|gateway| gateway.post(ROUTE, MODEL, Content::json(CHAT_REQUEST), 1 << 20))
             .map_err(|err| format!("{err:#}"))
             .unwrap_err();
 
@@ -290,7 +291,7 @@ fn an_answer_sent_before_a_large_body_is_read_is_told_not_the_broken_write() {
     });
 
     let err = locate(&config)
-        .and_then(|gateway| gateway.post(ROUTE, MODEL, &large_body(), 1 << 20))
+        .and_then(|gateway| gateway.post(ROUTE, MODEL, Content::json(&large_body()), 1 << 20))
         .map_err(|err| format!("{err:#}"))
         .unwrap_err();
 
@@ -311,7 +312,7 @@ fn a_gateway_that_does_not_take_the_request_in_time_is_told_so_not_as_a_load() {
     let (err, budget) = once_the_gateway_is_reached(|budget| {
         let config = stub.config(budget);
         let err = locate(&config)
-            .and_then(|gateway| gateway.post(ROUTE, MODEL, &body, 1 << 20))
+            .and_then(|gateway| gateway.post(ROUTE, MODEL, Content::json(&body), 1 << 20))
             .map_err(|err| format!("{err:#}"))
             .unwrap_err();
         let (mut stream, _) = listener.accept().ok()?;
@@ -414,7 +415,9 @@ fn a_run_of_several_requests_asks_the_manager_once() {
 
     gateway.models().unwrap();
     gateway.running().unwrap();
-    gateway.post(ROUTE, MODEL, CHAT_REQUEST, 1 << 20).unwrap();
+    gateway
+        .post(ROUTE, MODEL, Content::json(CHAT_REQUEST), 1 << 20)
+        .unwrap();
 
     let (requests, _) = server.finish();
     assert_eq!(requests.len(), 3);

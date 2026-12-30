@@ -16,6 +16,7 @@ cover.png model=flux-3-image-klein seed=1390849818 time=19.6s swap
 | Command | What it does |
 |---|---|
 | [`ai-task image generate`](docs/commands.md#image-generate) | Makes an image from a prompt, or the same image again from its recipe |
+| [`ai-task image edit`](docs/commands.md#image-edit) | Changes a photograph as an instruction says, on a model of this machine alone |
 | [`ai-task text generate`](docs/commands.md#text-generate) | Has a language model answer an instruction on a text, and on an image when there is one, for one text or a file of them |
 | [`ai-task run`](docs/commands.md#run) | Leads an agent's client, such as Claude Code, on a local model for a whole session, the gateway's key never shown to it |
 | [`ai-task text embed`](docs/commands.md#text-embed) | Turns a file of texts into the vectors a search compares |
@@ -41,7 +42,7 @@ through ai-ctl. Another manager can take ai-ctl's place, if it answers
 - Fedora 44 on x86-64, the one system it is built and tested on.
 - ai-ctl, or another manager, and the gateway it runs, on a loopback address of the same machine.
 - A model for each task: behind sd-server, of
-  [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), for an image; behind
+  [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), for an image or an edit; behind
   llama-server, of [llama.cpp](https://github.com/ggml-org/llama.cpp), for an embedding; behind a server of
   `/v1/chat/completions`, such as Basalt, for a text.
 

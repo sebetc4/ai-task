@@ -13,6 +13,7 @@ pub mod key_file;
 pub mod llama_server;
 pub mod llama_swap;
 pub mod manager;
+pub mod photograph;
 pub mod queue;
 pub mod recipe;
 pub mod record;

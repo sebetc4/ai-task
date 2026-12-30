@@ -2,9 +2,7 @@ use anyhow::{Result, bail};
 
 use crate::application::{Reached, Turns};
 use crate::domain::gateway::{Running, would_load};
-use crate::domain::image::{
-    CAPABILITY, Made, Request, TASK, check_made, command_line_of, server_build,
-};
+use crate::domain::image::{Made, Request, check_made, command_line_of, server_build};
 use crate::domain::model::{Model, choose, still_served};
 
 pub trait ImageGateway {
@@ -39,14 +37,28 @@ pub fn generate<G: ImageGateway>(
     reached: &mut Reached,
 ) -> Result<Generated<G::Answer>> {
     let models = gateway.models()?;
+    let task = request.task();
     let model = match pick {
-        Pick::Setting(setting) => choose(TASK, &[CAPABILITY], setting, &models)?,
+        Pick::Setting(setting) => choose(task.name, &[task.capability], setting, &models)?,
         Pick::Recipe(model) => still_served(model, &models)?,
     };
     reached.model = Some(model.id.clone());
     let (_turn, waited) = turns.wait(model)?;
     reached.waited = waited;
     let model = model.id.clone();
+    // The gateway may have restarted during the wait, with another configuration.
+    if request.photograph.is_some()
+        && !gateway
+            .models()?
+            .iter()
+            .any(|served| served.id == model && served.runs_here())
+    {
+        bail!(
+            "model `{model}` does not run on this machine: a peer of the gateway's serves it from \
+             another machine, or nothing does, and a photograph never leaves this one; name a model \
+             that `ai-task models` lists as loaded or unloaded"
+        );
+    }
     let before = gateway.running()?;
     let swap = would_load(&before, &model);
     reached.swap = Some(swap);
@@ -67,7 +79,7 @@ pub fn generate<G: ImageGateway>(
              the command again"
         );
     };
-    check_made(&made, &request.prompt, request.seed, cmd)?;
+    check_made(&made, request, cmd)?;
     Ok(Generated {
         build: server_build(cmd),
         model,
@@ -94,7 +106,7 @@ mod tests {
         --vae <models>/image/flux/ae.safetensors\n";
 
     struct Fake {
-        models: Vec<Model>,
+        models: RefCell<Vec<Model>>,
         running: RefCell<VecDeque<Result<Vec<Running>>>>,
         made: Result<Made>,
         asked: RefCell<Vec<String>>,
@@ -105,7 +117,7 @@ mod tests {
 
         fn models(&self) -> Result<Vec<Model>> {
             self.asked.borrow_mut().push("models".to_owned());
-            Ok(self.models.clone())
+            Ok(self.models.borrow().clone())
         }
 
         fn running(&self) -> Result<Vec<Running>> {
@@ -149,15 +161,17 @@ mod tests {
                 "<models>/image/flux/model.safetensors".to_owned(),
                 "<models>/image/flux/ae.safetensors".to_owned(),
             ],
+            size: request().size,
+            references: 0,
         }
     }
 
     fn fake(before: Vec<Running>, after: Vec<Running>, made: Result<Made>) -> Fake {
         Fake {
-            models: vec![
+            models: RefCell::new(vec![
                 model("chat", &["function_calling"]),
                 model("flux", &["image_generation", "vision"]),
-            ],
+            ]),
             running: RefCell::new(VecDeque::from([Ok(before), Ok(after)])),
             made,
             asked: RefCell::new(Vec::new()),
@@ -173,6 +187,7 @@ mod tests {
             },
             seed: 7,
             steps: None,
+            photograph: None,
         }
     }
 
@@ -233,6 +248,79 @@ mod tests {
             *fake.asked.borrow(),
             ["models", "running", "generate flux seed 7", "running"]
         );
+    }
+
+    fn edit() -> Request {
+        Request {
+            photograph: Some(b"\x89PNG".to_vec()),
+            ..request()
+        }
+    }
+
+    #[test]
+    fn an_edit_is_asked_of_the_model_declaring_that_it_takes_an_image() {
+        let edited = Made {
+            references: 1,
+            ..made()
+        };
+        let editor = Model {
+            status: Some("unloaded".to_owned()),
+            ..model("editor", &["image_generation", "image_to_image"])
+        };
+        let fake = fake(vec![], vec![run("editor", "ready", CMD)], Ok(edited));
+        fake.models.borrow_mut().push(editor);
+
+        let pick = Pick::Setting(None);
+        let result = generate(&fake, &AT_ONCE, pick, &edit(), &mut Reached::default());
+
+        assert_eq!(result.unwrap().model, "editor");
+    }
+
+    #[test]
+    fn a_photograph_is_never_sent_to_a_model_a_peer_serves() {
+        for pick in [Pick::Setting(Some("flux")), Pick::Recipe("flux")] {
+            let fake = fake(vec![], vec![], Ok(made()));
+
+            let result = generate(&fake, &AT_ONCE, pick, &edit(), &mut Reached::default());
+
+            let err = format!("{:#}", result.unwrap_err());
+            assert!(err.contains("`flux`"), "{err}");
+            assert!(err.contains("another machine"), "{err}");
+            assert_eq!(*fake.asked.borrow(), ["models", "models"]);
+        }
+    }
+
+    /// The gateway restarts during the wait, and a peer then serves its models.
+    struct TakenByAPeer<'a>(&'a Fake);
+
+    impl Turns for TakenByAPeer<'_> {
+        type Turn = ();
+
+        fn wait(&self, _model: &Model) -> Result<((), Duration)> {
+            for model in self.0.models.borrow_mut().iter_mut() {
+                model.status = None;
+            }
+            Ok(((), WAITED))
+        }
+    }
+
+    #[test]
+    fn a_photograph_is_not_sent_to_a_model_a_peer_took_during_the_wait() {
+        let fake = fake(vec![], vec![], Ok(made()));
+        fake.models.borrow_mut()[1].status = Some("loaded".to_owned());
+        let pick = Pick::Setting(Some("flux"));
+
+        let result = generate(
+            &fake,
+            &TakenByAPeer(&fake),
+            pick,
+            &edit(),
+            &mut Reached::default(),
+        );
+
+        let err = format!("{:#}", result.unwrap_err());
+        assert!(err.contains("another machine"), "{err}");
+        assert_eq!(*fake.asked.borrow(), ["models", "models"]);
     }
 
     #[test]

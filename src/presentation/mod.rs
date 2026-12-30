@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
 use crate::domain::embedding::Role;
-use crate::domain::image::Size;
+use crate::domain::image::{Size, edit_size};
 use crate::domain::model::{Model, Tokens};
 use crate::domain::queue::{Demand, Level, Queue, State};
 use crate::domain::session::Account;
@@ -25,6 +25,7 @@ const ABOUT: &str =
 pub enum Parsed {
     Exit(u8),
     Generate(Generate),
+    Edit(Edit),
     GenerateText(GenerateText),
     Embed(Embed),
     Models(Listing),
@@ -65,6 +66,46 @@ pub struct Generate {
     #[arg(long, value_name = "LEVEL")]
     pub priority: Option<Level>,
     /// Replace the image and its recipe when either exists
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct Edit {
+    /// The photograph: a JPEG, a PNG or a WebP, at most 32 MiB and 64 million pixels
+    #[arg(long, value_name = "IMAGE")]
+    pub image: PathBuf,
+    /// The file holding the instruction: what to change in the photograph, as the model reads it
+    #[arg(long, value_name = "FILE", required_unless_present = "recipe")]
+    pub instruction: Option<PathBuf>,
+    /// A recipe written beside an edit: makes that edit of the same photograph again, on its model,
+    /// instruction, size, seed and steps
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["instruction", "model", "size", "seed"]
+    )]
+    pub recipe: Option<PathBuf>,
+    /// The PNG to write; its recipe goes beside it, as <PNG>.recipe.json
+    #[arg(long, value_name = "PNG")]
+    pub out: PathBuf,
+    /// The model, among those the gateway serves on this machine [default: `models.edit` in the
+    /// configuration, or the one model declaring `image_to_image`]
+    #[arg(long, value_name = "MODEL")]
+    pub model: Option<String>,
+    /// The edit's width and height in pixels, each a multiple of 32 up to 4096 [default: the
+    /// photograph's, brought down to the area of 1920x1088 when it is larger]
+    #[arg(long, value_name = "WxH", value_parser = edit_size)]
+    pub size: Option<Size>,
+    /// The seed, from 0 to 4294967295 [default: one drawn at random]
+    #[arg(long, value_name = "SEED")]
+    pub seed: Option<u32>,
+    /// `interactive` when someone waits for it at the screen, `normal`, or `background`, which waits
+    /// for its turn as long as it takes [default: the level of the session it is started in, or
+    /// `normal`]
+    #[arg(long, value_name = "LEVEL")]
+    pub priority: Option<Level>,
+    /// Replace the edit and its recipe when either exists
     #[arg(long)]
     pub force: bool,
 }
@@ -217,6 +258,8 @@ enum GatewayCommand {
 enum ImageTask {
     /// Makes an image from a prompt, or again from its recipe, written with its recipe beside it
     Generate(Generate),
+    /// Changes a photograph as an instruction says, written with its recipe beside it
+    Edit(Edit),
 }
 
 #[derive(Subcommand)]
@@ -233,6 +276,13 @@ impl Generate {
             .as_deref()
             .or(self.prompt.as_deref())
             .unwrap_or(std::path::Path::new(""))
+    }
+}
+
+impl Edit {
+    pub fn inputs(&self) -> [&std::path::Path; 2] {
+        let asked = self.recipe.as_deref().or(self.instruction.as_deref());
+        [asked.unwrap_or(std::path::Path::new("")), &self.image]
     }
 }
 
@@ -258,9 +308,10 @@ pub fn parse(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> P
     let line = std::iter::once(OsString::from("ai-task")).chain(args.iter().cloned());
     match Cli::try_parse_from(line) {
         Ok(Cli { command }) => match command {
-            Command::Image {
-                task: ImageTask::Generate(generate),
-            } => Parsed::Generate(generate),
+            Command::Image { task } => match task {
+                ImageTask::Generate(generate) => Parsed::Generate(generate),
+                ImageTask::Edit(edit) => Parsed::Edit(edit),
+            },
             Command::Text { task } => match task {
                 TextTask::Generate(generate) => Parsed::GenerateText(generate),
                 TextTask::Embed(embed) => Parsed::Embed(embed),

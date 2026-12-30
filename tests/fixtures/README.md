@@ -86,6 +86,17 @@ From sd-server `master-1098-b521db4` behind llama-swap v277:
 | `image/models.http` | `GET /v1/models`, 200, without `Content-Length`: its body runs to the connection's close |
 | `image/generations-empty-prompt.http` | `POST /v1/images/generations` with an empty prompt: 400, `prompt required` |
 
+## Image Edits
+
+From sd-server `master-1307-0a45f1e` behind llama-swap v286, on an image of a lantern at 128×96, seed 7. What was replaced
+is as for an image:
+
+| Fixture | Captured from |
+|---|---|
+| `image/edits-flux.http` | `POST /v1/images/edits` on FLUX.3 Image Klein, the image sent as a PNG: 200, `generation_info` reading one image |
+| `image/edits-qwen.http` | The same on Qwen Image 2.1 Turbo |
+| `image/edits-unread.http` | On FLUX.3 Image Klein, the image sent as a WebP, which sd-server cannot read: 200, an image made from the instruction alone |
+
 ## Text Generation
 
 From Basalt v0.11.0 running Qwen4 35B behind llama-swap v286, the texts being samples and the image one drawn for the

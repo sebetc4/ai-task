@@ -15,7 +15,7 @@ guards, its key and its address, are its manager's.
 | The configuration | The manager's program, the key file's path, the model per task | Read whole, or refused with the line at fault |
 | The gateway's manager | Whether the gateway runs, its address and PID; its start and its stop | Run without a shell, within `gateway.timeout`, its output bounded |
 | The key file | The gateway's key | Read at each request; refused when another account can read it |
-| An input | A prompt, a recipe, texts, an instruction, an image, a schema, a file of requests | A regular file under an allowed directory, bounded in size |
+| An input | A prompt, a recipe, texts, an instruction, an image, a photograph, a schema, a file of requests | A regular file under an allowed directory, bounded in size |
 | The gateway | The key, and the request built from the inputs | A loopback address, listened on by the gateway's own process; a fixed set of routes; no redirect followed |
 | The gateway's answer | The model's output | Bounded in time and in size; checked before anything is written |
 | The output | The task's result | Under an allowed directory, written whole; an existing file kept without `--force` |
@@ -109,6 +109,10 @@ stopped.
   gateway's state but by loading a model.
 - **What**: the request built from the inputs and the options, from ai-task's own process: no input travels
   on a command line, which every account of the machine can read.
+- **Of a photograph, its pixels alone**: ai-task decodes it, in Rust and within bounds of size and of pixels, and
+  sends a PNG of its own. The place, the date and the camera its file tells stay out of the request, with the file's name.
+- **A photograph to this machine alone**: a model that a peer of the gateway serves is refused before it is sent,
+  by the models the gateway lists once [the turn](commands.md#the-queue) has come.
 - **How long**: the manager and every request of a run fit in one budget, `gateway.timeout`. In a file of requests,
   each has its own, the first one's holding the manager and the gateway's start.
 - **How often**: once. A failure is told with what to do, since a request sent again could run the same work
@@ -122,7 +126,8 @@ waits for it.
 
 - **A success by its status alone**: an answer outside 2xx is a failure, told with what to do.
 - **The model asked, and no other**: an embedding's answer and a text's must name it. An image's names none: it must give the
-  prompt and the seed sent, and files that the model's command line in `/running` names. A count's names none
+  prompt and the seed sent, and files that the model's command line in `/running` names. An edit's must say too that it read
+  one image and made the size asked. A count's names none
   either, and only decides whether a text is sent.
 - **The whole result**: one image, one vector of the published dimension for each text, or one text that its model
   ended by itself, which a limit did not cut.
@@ -138,7 +143,7 @@ that bind the agent's own reads and writes. It therefore gives an agent its task
 - **No argument of a server's**: sd-server reads its own fields in `<sd_cpp_extra_args>` inside a prompt.
   ai-task writes that tag itself, and refuses a prompt that holds `sd_cpp_extra_args`, in any case.
 - **No folder of the machine in a result**: the PNG is asked without its metadata, which would name the model's files by
-  their paths, and the recipe holds their base names. A text's identity names the two folders above the server's
+  their paths, and the recipe holds their base names, a photograph's among them. A text's identity names the two folders above the server's
   program, its build, and the model's file by its base name.
 - **No prompt and no text in an error**: a file of texts is refused by a line's number, never by its text or its id.
   A refused recipe is told by its model, its route, its size, or the place where it cannot be read.

@@ -5,10 +5,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::domain::image::{Made, Request};
+use crate::domain::image::{Made, Request, Size};
 use crate::infrastructure::base64;
 
-pub const ROUTE: &str = "/v1/images/generations";
+pub const GENERATIONS: &str = "/v1/images/generations";
+
+pub const EDITS: &str = "/v1/images/edits";
 
 /// A 4096×4096 PNG in base64.
 pub const ANSWER_LIMIT: usize = 128 << 20;
@@ -33,28 +35,79 @@ struct Steps {
     sample_steps: u32,
 }
 
+#[derive(Debug)]
+pub struct Body {
+    pub route: &'static str,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Serialize)]
-struct Body<'a> {
+struct Generation<'a> {
     model: &'a str,
     prompt: String,
     size: String,
     response_format: &'a str,
 }
 
-pub fn body(model: &str, request: &Request) -> Result<Vec<u8>> {
+pub fn body(model: &str, request: &Request) -> Result<Body> {
     let extra = serde_json::to_string(&Extra {
         seed: request.seed,
         embed_image_metadata: false,
         sample_params: request.steps.map(|sample_steps| Steps { sample_steps }),
     })?;
-    let body = Body {
-        model,
-        // A space before the tag would stay in the prompt the model reads.
-        prompt: format!("{}<{TAG}>{extra}</{TAG}>", request.prompt),
-        size: request.size.to_string(),
-        response_format: "b64_json",
-    };
-    Ok(serde_json::to_vec(&body)?)
+    // A space before the tag would stay in the prompt the model reads.
+    let prompt = format!("{}<{TAG}>{extra}</{TAG}>", request.prompt);
+    let size = request.size.to_string();
+    Ok(match &request.photograph {
+        Some(png) => form(
+            &[("model", model), ("prompt", &prompt), ("size", &size)],
+            png,
+        ),
+        None => Body {
+            route: GENERATIONS,
+            content_type: "application/json".to_owned(),
+            bytes: serde_json::to_vec(&Generation {
+                model,
+                prompt,
+                size,
+                response_format: "b64_json",
+            })?,
+        },
+    })
+}
+
+fn form(fields: &[(&str, &str)], png: &[u8]) -> Body {
+    let boundary = boundary_absent_from(fields, png);
+    let part = format!("--{boundary}\r\nContent-Disposition: form-data; name=");
+    let mut bytes = Vec::new();
+    for (name, value) in fields {
+        bytes.extend(format!("{part}\"{name}\"\r\n\r\n{value}\r\n").bytes());
+    }
+    let photograph = "\"image[]\"; filename=\"photograph.png\"\r\nContent-Type: image/png\r\n\r\n";
+    bytes.extend(format!("{part}{photograph}").bytes());
+    bytes.extend(png);
+    bytes.extend(format!("\r\n--{boundary}--\r\n").bytes());
+    Body {
+        route: EDITS,
+        content_type: format!("multipart/form-data; boundary={boundary}"),
+        bytes,
+    }
+}
+
+/// One held by a part would end it there, and let an instruction add a field of its own.
+fn boundary_absent_from(fields: &[(&str, &str)], png: &[u8]) -> String {
+    let mut number = 0;
+    loop {
+        let boundary = format!("ai-task-{number}");
+        let in_png = png
+            .windows(boundary.len())
+            .any(|window| window == boundary.as_bytes());
+        if !in_png && !fields.iter().any(|(_, value)| value.contains(&boundary)) {
+            return boundary;
+        }
+        number += 1;
+    }
 }
 
 #[derive(Debug)]
@@ -92,7 +145,7 @@ impl Answer {
             bail!("the image's answer holds no PNG");
         }
         let info = variables(&item.generation_info);
-        let made = made(&info)?;
+        let made = made(&info, references(&item.generation_info))?;
         Ok((
             made,
             Answer {
@@ -121,6 +174,15 @@ fn variables(program: &str) -> Value {
         .collect()
 }
 
+/// Its main function takes one argument for each image it read. A line break in the prompt is written
+/// `\n`: no line of the program begins within it.
+fn references(program: &str) -> usize {
+    program
+        .lines()
+        .find_map(|line| line.strip_prefix("fn main(")?.split_once(')'))
+        .map_or(0, |(arguments, _)| arguments.split_terminator(',').count())
+}
+
 pub fn model_files(info: &Value) -> impl Iterator<Item = (&str, &Value)> {
     info.as_object()
         .into_iter()
@@ -128,7 +190,7 @@ pub fn model_files(info: &Value) -> impl Iterator<Item = (&str, &Value)> {
         .filter_map(|(name, path)| Some((name.strip_suffix("_path")?, path)))
 }
 
-fn made(info: &Value) -> Result<Made> {
+fn made(info: &Value, references: usize) -> Result<Made> {
     let lacks = |field: &str| {
         anyhow!("the image's answer gives no `{field}` in its `generation_info` that ai-task reads")
     };
@@ -140,13 +202,16 @@ fn made(info: &Value) -> Result<Made> {
         .get("seed")
         .and_then(Value::as_i64)
         .ok_or_else(|| lacks("seed"))?;
+    let number = |field: &str| {
+        let number = info[field].as_u64().and_then(|value| value.try_into().ok());
+        number.ok_or_else(|| lacks(field))
+    };
+    let size = Size {
+        width: number("width")?,
+        height: number("height")?,
+    };
     // The recipe needs them to make the image again.
-    if let Some(field) = ["width", "height", "steps"]
-        .into_iter()
-        .find(|field| !info[field].is_u64())
-    {
-        return Err(lacks(field));
-    }
+    number("steps")?;
     let files = model_files(info)
         .map(|(name, path)| {
             path.as_str()
@@ -158,6 +223,8 @@ fn made(info: &Value) -> Result<Made> {
         prompt: prompt.to_owned(),
         seed,
         files,
+        size,
+        references,
     })
 }
 
@@ -172,13 +239,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::image::Size;
     use crate::infrastructure::captures::body_of;
 
     const CAPTURE: &[u8] = include_bytes!("../../tests/fixtures/image/generations-flux.http");
     const REQUEST: &[u8] =
         include_bytes!("../../tests/fixtures/image/generations-flux.request.json");
     const QUOTED: &[u8] = include_bytes!("../../tests/fixtures/image/generations-quoted.http");
+
+    const EDIT_FLUX: &[u8] = include_bytes!("../../tests/fixtures/image/edits-flux.http");
+    const EDIT_QWEN: &[u8] = include_bytes!("../../tests/fixtures/image/edits-qwen.http");
+    const EDIT_UNREAD: &[u8] = include_bytes!("../../tests/fixtures/image/edits-unread.http");
 
     const PROMPT: &str = "A red apple on a white plate, studio photograph";
 
@@ -191,6 +261,7 @@ mod tests {
             },
             seed,
             steps: None,
+            photograph: None,
         }
     }
 
@@ -215,7 +286,11 @@ mod tests {
 
     #[test]
     fn the_body_is_the_one_the_capture_sent() {
-        assert_eq!(body("flux-3-image-klein", &request(7)).unwrap(), REQUEST);
+        let body = body("flux-3-image-klein", &request(7)).unwrap();
+
+        assert_eq!(body.route, "/v1/images/generations");
+        assert_eq!(body.content_type, "application/json");
+        assert_eq!(body.bytes, REQUEST);
     }
 
     #[test]
@@ -229,7 +304,7 @@ mod tests {
         };
 
         let doc: Value =
-            serde_json::from_slice(&body("qwen-image-2.1", &request).unwrap()).unwrap();
+            serde_json::from_slice(&body("qwen-image-2.1", &request).unwrap().bytes).unwrap();
 
         assert_eq!(doc["model"], "qwen-image-2.1");
         assert_eq!(doc["size"], "2048x896");
@@ -256,6 +331,8 @@ mod tests {
                     "<models>/image/flux-3-image-klein/Qwen3VL-4B-Instruct-F16.gguf".to_owned(),
                     "<models>/image/flux-3-image-klein/ae.safetensors".to_owned(),
                 ],
+                size: request(7).size,
+                references: 0,
             }
         );
     }
@@ -368,6 +445,89 @@ mod tests {
 
             assert!(err.contains("no PNG"), "{text}: {err}");
         }
+    }
+
+    fn edit_with(instruction: &str, png: &[u8]) -> Request {
+        Request {
+            prompt: instruction.to_owned(),
+            photograph: Some(png.to_vec()),
+            ..request(7)
+        }
+    }
+
+    #[test]
+    fn an_edits_body_is_a_form_of_the_model_the_instruction_the_size_and_the_photograph() {
+        let body = body("qwen", &edit_with("Make it night.", b"\x89PNG\r\n\0\xff")).unwrap();
+
+        assert_eq!(body.route, "/v1/images/edits");
+        assert_eq!(body.content_type, "multipart/form-data; boundary=ai-task-0");
+        let expected = b"--ai-task-0\r\n\
+            Content-Disposition: form-data; name=\"model\"\r\n\r\n\
+            qwen\r\n\
+            --ai-task-0\r\n\
+            Content-Disposition: form-data; name=\"prompt\"\r\n\r\n\
+            Make it night.<sd_cpp_extra_args>{\"seed\":7,\"embed_image_metadata\":false}</sd_cpp_extra_args>\r\n\
+            --ai-task-0\r\n\
+            Content-Disposition: form-data; name=\"size\"\r\n\r\n\
+            256x256\r\n\
+            --ai-task-0\r\n\
+            Content-Disposition: form-data; name=\"image[]\"; filename=\"photograph.png\"\r\n\
+            Content-Type: image/png\r\n\r\n\
+            \x89PNG\r\n\0\xff\r\n\
+            --ai-task-0--\r\n";
+        assert_eq!(
+            body.bytes,
+            expected,
+            "{}",
+            String::from_utf8_lossy(&body.bytes)
+        );
+    }
+
+    #[test]
+    fn a_form_is_never_cut_by_what_its_instruction_or_its_photograph_holds() {
+        for (instruction, png, boundary) in [
+            ("--ai-task-0\r\nname=\"mask\"", &b"\x89PNG"[..], "ai-task-1"),
+            ("Make it night.", b"\x89PNG--ai-task-0--", "ai-task-1"),
+            ("ai-task-0", b"\x89PNG ai-task-1", "ai-task-2"),
+        ] {
+            let body = body("qwen", &edit_with(instruction, png)).unwrap();
+
+            assert!(
+                body.content_type.ends_with(&format!("boundary={boundary}")),
+                "{instruction}: {}",
+                body.content_type
+            );
+        }
+    }
+
+    #[test]
+    fn the_captures_of_an_edit_say_they_read_one_image_and_the_size_they_made() {
+        for capture in [EDIT_FLUX, EDIT_QWEN] {
+            let (made, _) = Answer::read(body_of(capture)).unwrap();
+
+            assert_eq!(made.references, 1);
+            assert_eq!(made.size.to_string(), "128x96");
+            assert_eq!(made.files.len(), 3, "{:?}", made.files);
+        }
+    }
+
+    #[test]
+    fn the_capture_of_an_image_the_server_could_not_read_says_it_read_none() {
+        assert_eq!(Answer::read(body_of(EDIT_UNREAD)).unwrap().0.references, 0);
+    }
+
+    #[test]
+    fn a_program_that_read_several_images_gives_their_count_whatever_its_prompt_says() {
+        let body = edited(|doc| {
+            let program = doc["data"][0]["generation_info"].as_str().unwrap();
+            doc["data"][0]["generation_info"] = program
+                .replacen("fn main()", "fn main(reference_0, reference_1)", 1)
+                .into();
+        });
+        assert_eq!(Answer::read(&body).unwrap().0.references, 2);
+
+        let body = with_line("prompt", "    prompt = \"\\nfn main(reference_0) {\"");
+        assert_eq!(Answer::read(&body).unwrap().0.references, 0);
     }
 
     #[test]

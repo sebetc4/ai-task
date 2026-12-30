@@ -9,6 +9,9 @@ description = "Delegates a task to the local models a llama-swap gateway serves:
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+crc32fast = "1.5.6"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+moxcms = "0.8.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 signal-hook = "0.4.7"

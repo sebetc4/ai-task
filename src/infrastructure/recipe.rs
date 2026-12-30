@@ -1,17 +1,41 @@
+use std::path::Path;
+
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::domain::image::{Request, Size};
-use crate::infrastructure::sd_server::{ROUTE, model_files};
+use crate::infrastructure::sd_server::{EDITS, GENERATIONS, model_files};
+
+/// A photograph an edit is made of, told without its folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Original {
+    pub name: String,
+    pub crc32: String,
+}
+
+impl Original {
+    pub fn of(path: &Path, bytes: &[u8]) -> Original {
+        Original {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            crc32: format!("{:08x}", crc32fast::hash(bytes)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replay {
     pub model: String,
     pub request: Request,
+    pub original: Option<Original>,
 }
 
-pub fn read(text: &[u8]) -> Result<Replay> {
+/// `route` is the one the command asks: a recipe made on another is another command's.
+pub fn read(text: &[u8], route: &str) -> Result<Replay> {
     // serde's own error quotes what the recipe holds, its prompt included.
     let recipe: RecipeIn = serde_json::from_slice(text).map_err(|err| {
         anyhow!(
@@ -20,9 +44,10 @@ pub fn read(text: &[u8]) -> Result<Replay> {
             err.column()
         )
     })?;
-    if recipe.route != ROUTE {
+    if recipe.route != route {
         bail!(
-            "the recipe was made on {}, where ai-task makes an image on {ROUTE} alone",
+            "the recipe was made on {}, where this command makes again what {route} made: \
+             `ai-task image generate` does it for {GENERATIONS}, `ai-task image edit` for {EDITS}",
             recipe.route
         );
     }
@@ -30,12 +55,14 @@ pub fn read(text: &[u8]) -> Result<Replay> {
     let size = Size::new(info.width, info.height)
         .map_err(|err| anyhow!("the recipe's size is refused: {err}"))?;
     Ok(Replay {
+        original: recipe.photograph,
         model: recipe.model,
         request: Request {
             prompt: info.prompt,
             size,
             seed: info.seed,
             steps: Some(info.sample_params.sample_steps),
+            photograph: None,
         },
     })
 }
@@ -45,6 +72,7 @@ pub fn read(text: &[u8]) -> Result<Replay> {
 struct RecipeIn {
     model: String,
     route: String,
+    photograph: Option<Original>,
     generation_info: InfoIn,
 }
 
@@ -67,10 +95,17 @@ struct Recipe<'a> {
     model: &'a str,
     build: Option<&'a str>,
     route: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    photograph: Option<&'a Original>,
     generation_info: Value,
 }
 
-pub fn to_json(model: &str, build: Option<&str>, info: &Value) -> Result<Vec<u8>> {
+pub fn to_json(
+    model: &str,
+    build: Option<&str>,
+    info: &Value,
+    original: Option<&Original>,
+) -> Result<Vec<u8>> {
     // Without their folders, which are this machine's.
     let models: Value = model_files(info)
         .map(|(name, path)| (name, path.as_str().and_then(|path| path.rsplit('/').next())))
@@ -78,7 +113,11 @@ pub fn to_json(model: &str, build: Option<&str>, info: &Value) -> Result<Vec<u8>
     let recipe = Recipe {
         model,
         build,
-        route: ROUTE,
+        route: match original {
+            Some(_) => EDITS,
+            None => GENERATIONS,
+        },
+        photograph: original,
         generation_info: json!({
             "prompt": info["prompt"],
             "negative_prompt": info["negative_prompt"],
@@ -110,6 +149,8 @@ mod tests {
     const REPLAY_REQUEST: &[u8] =
         include_bytes!("../../tests/fixtures/image/replay-flux.request.json");
 
+    const EDIT: &[u8] = include_bytes!("../../tests/fixtures/image/edits-flux.http");
+
     const PROMPT: &str = "A red apple on a white plate, studio photograph";
 
     fn captured_recipe() -> Vec<u8> {
@@ -118,8 +159,18 @@ mod tests {
             "flux-3-image-klein",
             Some("master-1307-0a45f1e"),
             &answer.info,
+            None,
         )
         .unwrap()
+    }
+
+    fn original() -> Original {
+        Original::of(Path::new("/home/someone/bench.jpg"), b"123456789")
+    }
+
+    fn captured_edit() -> Vec<u8> {
+        let (_, answer) = Answer::read(body_of(EDIT)).unwrap();
+        to_json("flux-3-image-klein", None, &answer.info, Some(&original())).unwrap()
     }
 
     fn recipe_with(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
@@ -130,7 +181,7 @@ mod tests {
 
     #[test]
     fn a_recipe_written_gives_the_model_and_the_request_that_make_the_image_again() {
-        let replay = read(&captured_recipe()).unwrap();
+        let replay = read(&captured_recipe(), GENERATIONS).unwrap();
 
         assert_eq!(
             replay,
@@ -144,17 +195,19 @@ mod tests {
                     },
                     seed: 7,
                     steps: Some(16),
+                    photograph: None,
                 },
+                original: None,
             }
         );
     }
 
     #[test]
     fn a_replays_body_is_the_one_the_capture_sent_the_steps_after_the_seed() {
-        let replay = read(&captured_recipe()).unwrap();
+        let replay = read(&captured_recipe(), GENERATIONS).unwrap();
 
         assert_eq!(
-            body(&replay.model, &replay.request).unwrap(),
+            body(&replay.model, &replay.request).unwrap().bytes,
             REPLAY_REQUEST
         );
     }
@@ -207,7 +260,7 @@ mod tests {
                 "/sdapi/v1/txt2img",
             ),
         ] {
-            let err = format!("{:#}", read(&text).unwrap_err());
+            let err = format!("{:#}", read(&text, GENERATIONS).unwrap_err());
 
             assert!(err.contains(told), "{told}: {err}");
         }
@@ -217,7 +270,7 @@ mod tests {
     fn a_recipe_ai_task_cannot_read_is_told_without_its_prompt() {
         let misplaced = recipe_with(|doc| doc["generation_info"] = json!(PROMPT));
 
-        let err = format!("{:#}", read(&misplaced).unwrap_err());
+        let err = format!("{:#}", read(&misplaced, GENERATIONS).unwrap_err());
 
         assert!(!err.contains(PROMPT), "{err}");
     }
@@ -264,8 +317,46 @@ mod tests {
     }
 
     #[test]
+    fn an_edits_recipe_names_its_route_and_its_photograph_without_its_folder() {
+        let doc: Value = serde_json::from_slice(&captured_edit()).unwrap();
+
+        assert_eq!(doc["route"], "/v1/images/edits");
+        // The check value of CRC-32, that of the digits 1 to 9.
+        assert_eq!(
+            doc["photograph"],
+            json!({"name": "bench.jpg", "crc32": "cbf43926"})
+        );
+    }
+
+    #[test]
+    fn an_images_recipe_names_no_photograph() {
+        let doc: Value = serde_json::from_slice(&captured_recipe()).unwrap();
+
+        assert_eq!(doc.get("photograph"), None);
+    }
+
+    #[test]
+    fn an_edits_recipe_gives_back_its_request_and_its_photograph() {
+        let replay = read(&captured_edit(), EDITS).unwrap();
+
+        assert_eq!(replay.original, Some(original()));
+        assert_eq!(replay.request.size.to_string(), "128x96");
+        assert_eq!(replay.request.steps, Some(16));
+    }
+
+    #[test]
+    fn a_recipe_is_refused_by_the_command_of_the_other_route_with_both_named() {
+        for (recipe, route) in [(captured_edit(), GENERATIONS), (captured_recipe(), EDITS)] {
+            let err = format!("{:#}", read(&recipe, route).unwrap_err());
+
+            assert!(err.contains(GENERATIONS), "{err}");
+            assert!(err.contains(EDITS), "{err}");
+        }
+    }
+
+    #[test]
     fn a_recipe_without_a_build_says_null() {
-        let recipe = to_json("flux", None, &json!({})).unwrap();
+        let recipe = to_json("flux", None, &json!({}), None).unwrap();
         let doc: Value = serde_json::from_slice(&recipe).unwrap();
 
         assert_eq!(doc["build"], Value::Null);

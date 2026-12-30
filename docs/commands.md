@@ -48,7 +48,7 @@ JSON line to `$XDG_STATE_HOME/ai-task/delegations.jsonl`, under `~/.local/state`
 | Field | Holds |
 |---|---|
 | `at` | The run's start, in UTC |
-| `task` | `image`, `text`, `embedding` or `session` |
+| `task` | `image`, `edit`, `text`, `embedding` or `session` |
 | `model` | The model chosen |
 | `inputs`, `output` | Absolute paths; `output` is `null` when a [file of requests](#many-requests-in-one-run) is refused whole |
 | `tokens` | `{"prompt": …, "completion": …}`, for a task whose answer counts them |
@@ -77,6 +77,7 @@ allowed = ["~/library"]             # directories allowed beside the working dir
 
 [models]
 image = "flux"                      # the model of a task, by the task's name
+edit = "editor"
 text = "writer"
 session = "agent"
 embedding = "embedder"
@@ -99,6 +100,7 @@ declares. With neither, it is the one model that declares the task's capability 
 | Task | Capability |
 |---|---|
 | `image` | `image_generation` |
+| `edit` | `image_to_image` |
 | `text` | `function_calling`, and `vision` when a request holds an image |
 | `session` | `function_calling` |
 | `embedding` | `embeddings` |
@@ -187,11 +189,13 @@ document contradicts, is refused.
 
 ### What The Gateway Serves
 
-ai-task asks llama-swap for `/v1/models`, `/running`, `/v1/images/generations`, `/v1/chat/completions`,
-`/v1/messages`, `/v1/responses`, `/v1/embeddings` and `/upstream/<model>/tokenize`, all with the one key. Beside its capability, a model needs:
+ai-task asks llama-swap for `/v1/models`, `/running`, `/v1/images/generations`, `/v1/images/edits`,
+`/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/embeddings` and `/upstream/<model>/tokenize`, all with the
+one key. Beside its capability, a model needs:
 
-- **For an image**: a `cmd`, in `/running`, that names each of the model's files by the path sd-server gives
+- **For an image or an edit**: a `cmd`, in `/running`, that names each of the model's files by the path sd-server gives
   in its answer.
+- **For an edit**: a `status`, in `/v1/models`, which the gateway gives each model of its own machine and none of a peer's.
 - **For a session**: the routes `/v1/messages`, `/v1/chat/completions` and `/v1/responses`, of which a client uses one.
 - **For a text**: an answer that names the model and says why it ended, `finish_reason`. A `cmd`, in `/running`,
   gives the answer its [identity](#text-generate).
@@ -275,6 +279,55 @@ The files are named without their folders.
 
 With the same build and the same files, FLUX.3 Image Klein gives the same PNG byte for byte. A recipe whose
 model the gateway no longer serves is refused: another model would make another image.
+
+## `image edit`
+
+```
+ai-task image edit --image <IMAGE> --instruction <FILE> --out <PNG> [--model <MODEL>] [--size <WxH>] [--seed <SEED>] [--priority <LEVEL>] [--force]
+ai-task image edit --recipe <FILE> --image <IMAGE> --out <PNG> [--priority <LEVEL>] [--force]
+```
+
+Changes a photograph as an instruction says, or makes an edit of it again from its recipe, and writes its recipe
+beside it, as `<PNG>.recipe.json`.
+
+| Option | Holds |
+|---|---|
+| `--image <IMAGE>` | The photograph: a JPEG, a PNG or a WebP, at most 32 MiB and 64 million pixels |
+| `--instruction <FILE>` | The file saying what to change, under the rules of a [prompt](#image-generate) |
+| `--recipe <FILE>` | An edit's recipe, which gives the model, the instruction, the size, the seed and the steps; refused beside `--instruction`, `--model`, `--size` or `--seed` |
+| `--out <PNG>` | The PNG to write; its recipe goes beside it |
+| `--model <MODEL>` | [The model](#the-model-a-task-runs-on), on this machine: a model that a peer of the gateway serves is refused |
+| `--size <WxH>` | The width and the height in pixels, each a multiple of 32 up to 4096; by default the size the photograph is sent at |
+| `--seed <SEED>` | The seed, from 0 to 4294967295; by default one drawn at random below 2³¹ |
+| `--priority <LEVEL>` | [Its level in the queue](#the-queue), `normal` by default |
+| `--force` | Replace the edit and its recipe when either exists |
+
+An instruction names only what the photograph shows: an object it names and the photograph lacks is painted in.
+
+The photograph is sent upright, by the orientation its EXIF gives, in sRGB, its colour profile converted, and as a
+PNG. It keeps its size, brought down to the area of 1920×1088 when it is larger, each side rounded to the nearest
+multiple of 32: 4592×8160 goes as 1088×1920. Its transparency is kept. `--size` changes the edit's size alone, and another
+ratio than the photograph's is filled by the model, not stretched.
+
+A photograph is refused before any request when it cannot be read, a JPEG cut before its end among them, when its
+colour profile cannot be converted, or when a side comes out at 0 or past 4096 pixels. What passes unseen, to check on the
+edit:
+
+- a JPEG damaged before its end, sent with the damaged part grey;
+- colours that no profile tells, such as Adobe RGB named by the EXIF alone, sent as if they were sRGB;
+- a PNG whose EXIF comes after its pixels, sent as it lies.
+
+An edit is kept only when the answer says it read one image and made the size asked, beside what is checked of an image:
+sd-server drops a file it cannot read and makes an image from the instruction alone.
+
+The recipe is [an image's](#the-recipe), its `route` `/v1/images/edits`, with the photograph's name and the CRC-32 of its
+file:
+
+```json
+"photograph": { "name": "bench.jpg", "crc32": "2a68496a" }
+```
+
+An edit is made again from the same file alone, under any name: one whose bytes changed is refused.
 
 ## `text generate`
 

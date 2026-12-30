@@ -53,6 +53,10 @@ implements them, `infrastructure/gateway.rs`, so that every request goes through
 of a request and its answer belong to the module named after the server that reads and writes them, `sd_server`,
 `llama_server` or `llama_swap`, or, for the one form that every server of texts shares, to `chat`.
 
+A photograph is read by `infrastructure/photograph.rs`, through the crates `image` and `moxcms`. `image` is built with its
+JPEG, PNG and WebP decoders alone, each decoder being one more reader of files ai-task did not write, and `moxcms` is held at
+the version `image` takes.
+
 A session is led by `infrastructure/relay.rs`, which serves its client on threads of its own until the process ends.
 
 The queue is a folder of files that each run reads and writes, with no process of its own. `domain/queue.rs` says who goes

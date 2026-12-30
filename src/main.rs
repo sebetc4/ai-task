@@ -26,13 +26,14 @@ use ai_task::infrastructure::deadline::Deadline;
 use ai_task::infrastructure::files::{Allowed, Output, read_input, refuse_inputs_as_outputs};
 use ai_task::infrastructure::gateway::{Gateway, REST_WAIT};
 use ai_task::infrastructure::queue::{self, Asking, TaskTurns, Ticket};
+use ai_task::infrastructure::recipe::{self, Original, Replay};
 use ai_task::infrastructure::record;
 use ai_task::infrastructure::relay::{HOLD, Relay};
 use ai_task::infrastructure::text_files::{self, Request as TextRequest};
 use ai_task::infrastructure::{
-    base64, config_file, embedding_files, recipe, sd_server, signals, state,
+    base64, config_file, embedding_files, photograph, sd_server, signals, state,
 };
-use ai_task::presentation::{self, Done, Embed, Generate, GenerateText, Parsed, Run};
+use ai_task::presentation::{self, Done, Edit, Embed, Generate, GenerateText, Parsed, Run};
 
 const RECIPE_LIMIT: u64 = 1 << 20;
 
@@ -45,10 +46,18 @@ fn main() -> ExitCode {
     let status = match presentation::parse(&args, &mut out, &mut err) {
         Parsed::Exit(status) => status,
         Parsed::Generate(command) => delegate(
-            image::TASK,
+            image::GENERATION.name,
             &[command.input()],
             &command.out,
             |start, reached| make_image(&command, start, reached),
+            &mut out,
+            &mut err,
+        ),
+        Parsed::Edit(command) => delegate(
+            image::EDIT.name,
+            &command.inputs(),
+            &command.out,
+            |start, reached| edit_photograph(&command, start, reached),
             &mut out,
             &mut err,
         ),
@@ -208,57 +217,147 @@ fn make_image(command: &Generate, start: Instant, reached: &mut Reached) -> Resu
     let (config, allowed) = settings()?;
     let (request, recipe_model) = match &command.recipe {
         Some(recipe) => {
-            let text = read_input(recipe, &allowed, RECIPE_LIMIT)?;
-            let mut replay = recipe::read(&text)
-                .with_context(|| format!("the recipe {} is refused", recipe.display()))?;
-            replay.request.prompt = image::checked_prompt(&replay.request.prompt)?.to_owned();
+            let replay = read_recipe(recipe, sd_server::GENERATIONS, "prompt", &allowed)?;
             (replay.request, Some(replay.model))
         }
         None => {
-            let path = command.input();
-            let text = read_text(path, &allowed, image::PROMPT_LIMIT as u64)?;
             let request = Request {
-                prompt: image::checked_prompt(&text)?.to_owned(),
+                prompt: read_prompt(command.input(), "prompt", &allowed)?,
                 size: command.size,
                 seed: command.seed.unwrap_or_else(sd_server::random_seed),
                 steps: None,
+                photograph: None,
             };
             (request, None)
         }
     };
-    refuse_inputs_as_outputs(&[command.input()], &[&command.out])?;
-    let image_out = Output::open(&command.out, &allowed, command.force)?;
-    let recipe_out = Output::open(&recipe_path(&command.out), &allowed, command.force)?;
-    let pick = match &recipe_model {
-        Some(model) => Pick::Recipe(model),
-        None => Pick::Setting(
-            command
-                .model
-                .as_deref()
-                .or(config.models.get(image::TASK).map(String::as_str)),
-        ),
+    let run = ImageRun {
+        inputs: &[command.input()],
+        out: &command.out,
+        force: command.force,
+        model: command.model.as_deref(),
+        recipe_model,
+        priority: command.priority,
+        original: None,
     };
-    let gateway = Gateway::locate_or_start(&config, || state::dir(var))?;
-    let level = Level::Normal;
-    let turns = turns(&gateway, image::TASK, command.priority, level, &command.out);
-    let generated = generate(&gateway, &turns, pick, &request, reached)?;
-    let answer = &generated.answer;
-    image_out.write_with(|file| base64::decode(answer.png_base64.as_bytes(), file))?;
-    let recipe = recipe::to_json(&generated.model, generated.build.as_deref(), &answer.info)?;
-    recipe_out.write(&recipe).with_context(|| {
-        format!(
-            "the image {} was written, but not its recipe",
-            command.out.display()
-        )
-    })?;
-    Ok(Done {
-        path: command.out.clone(),
-        model: generated.model,
-        figures: vec![("seed", request.seed.to_string())],
-        time: start.elapsed(),
-        swap: generated.swap,
-        waited: reached.waited,
-    })
+    run.make(&request, &config, &allowed, start, reached)
+}
+
+fn edit_photograph(command: &Edit, start: Instant, reached: &mut Reached) -> Result<Done> {
+    let (config, allowed) = settings()?;
+    let inputs = command.inputs();
+    let [asked, image] = inputs;
+    let file = read_input(image, &allowed, photograph::FILE_LIMIT)?;
+    let original = Original::of(image, &file);
+    let photograph = photograph::prepared(&file)
+        .with_context(|| format!("the photograph {} is refused", image.display()))?;
+    let (request, recipe_model) = match &command.recipe {
+        Some(recipe) => {
+            let replay = read_recipe(recipe, sd_server::EDITS, "instruction", &allowed)?;
+            if replay.original.map(|made_of| made_of.crc32).as_ref() != Some(&original.crc32) {
+                bail!(
+                    "{} is not the one the recipe {} was made of, or it changed since: another \
+                     photograph makes another edit",
+                    image.display(),
+                    recipe.display()
+                );
+            }
+            (replay.request, Some(replay.model))
+        }
+        None => {
+            let request = Request {
+                prompt: read_prompt(asked, "instruction", &allowed)?,
+                size: command.size.unwrap_or(photograph.size),
+                seed: command.seed.unwrap_or_else(sd_server::random_seed),
+                steps: None,
+                photograph: None,
+            };
+            (request, None)
+        }
+    };
+    let request = Request {
+        photograph: Some(photograph.png),
+        ..request
+    };
+    let run = ImageRun {
+        inputs: &inputs,
+        out: &command.out,
+        force: command.force,
+        model: command.model.as_deref(),
+        recipe_model,
+        priority: command.priority,
+        original: Some(original),
+    };
+    run.make(&request, &config, &allowed, start, reached)
+}
+
+fn read_prompt(path: &Path, what: &str, allowed: &Allowed) -> Result<String> {
+    let text = read_text(path, allowed, image::PROMPT_LIMIT as u64)?;
+    Ok(image::checked_prompt(&text, what)?.to_owned())
+}
+
+fn read_recipe(path: &Path, route: &str, what: &str, allowed: &Allowed) -> Result<Replay> {
+    let text = read_input(path, allowed, RECIPE_LIMIT)?;
+    let mut replay = recipe::read(&text, route)
+        .with_context(|| format!("the recipe {} is refused", path.display()))?;
+    replay.request.prompt = image::checked_prompt(&replay.request.prompt, what)?.to_owned();
+    Ok(replay)
+}
+
+struct ImageRun<'a> {
+    inputs: &'a [&'a Path],
+    out: &'a Path,
+    force: bool,
+    model: Option<&'a str>,
+    recipe_model: Option<String>,
+    priority: Option<Level>,
+    original: Option<Original>,
+}
+
+impl ImageRun<'_> {
+    fn make(
+        &self,
+        request: &Request,
+        config: &Config,
+        allowed: &Allowed,
+        start: Instant,
+        reached: &mut Reached,
+    ) -> Result<Done> {
+        let out = self.out;
+        let task = request.task().name;
+        refuse_inputs_as_outputs(self.inputs, &[out])?;
+        let image_out = Output::open(out, allowed, self.force)?;
+        let recipe_out = Output::open(&recipe_path(out), allowed, self.force)?;
+        let pick = match &self.recipe_model {
+            Some(model) => Pick::Recipe(model),
+            None => Pick::Setting(self.model.or(config.models.get(task).map(String::as_str))),
+        };
+        let gateway = Gateway::locate_or_start(config, || state::dir(var))?;
+        let turns = turns(&gateway, task, self.priority, Level::Normal, out);
+        let generated = generate(&gateway, &turns, pick, request, reached)?;
+        let answer = &generated.answer;
+        image_out.write_with(|file| base64::decode(answer.png_base64.as_bytes(), file))?;
+        let recipe = recipe::to_json(
+            &generated.model,
+            generated.build.as_deref(),
+            &answer.info,
+            self.original.as_ref(),
+        )?;
+        recipe_out.write(&recipe).with_context(|| {
+            format!(
+                "the image {} was written, but not its recipe",
+                out.display()
+            )
+        })?;
+        Ok(Done {
+            path: out.to_owned(),
+            model: generated.model,
+            figures: vec![("seed", request.seed.to_string())],
+            time: start.elapsed(),
+            swap: generated.swap,
+            waited: reached.waited,
+        })
+    }
 }
 
 fn recipe_path(out: &Path) -> PathBuf {

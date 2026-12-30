@@ -5,12 +5,30 @@ use anyhow::{Result, bail};
 
 use crate::domain::gateway::Running;
 
-pub const TASK: &str = "image";
+#[derive(Debug, PartialEq, Eq)]
+pub struct Task {
+    pub name: &'static str,
+    pub capability: &'static str,
+}
 
-pub const CAPABILITY: &str = "image_generation";
+pub const GENERATION: Task = Task {
+    name: "image",
+    capability: "image_generation",
+};
+
+pub const EDIT: Task = Task {
+    name: "edit",
+    capability: "image_to_image",
+};
 
 /// sd-server makes another size than the one asked when a side is no multiple of it.
 const SIDE_STEP: u32 = 16;
+
+/// The largest step of the models that edit: one that rounds a side to it, in silence, keeps it.
+const EDIT_SIDE_STEP: u32 = 32;
+
+/// In pixels: an edit of that area takes some twenty seconds.
+const EDIT_AREA: f64 = 1920.0 * 1088.0;
 
 const SIDE_LIMIT: u32 = 4096;
 
@@ -24,6 +42,23 @@ pub struct Size {
 
 impl Size {
     pub fn new(width: u32, height: u32) -> Result<Size, String> {
+        Size::in_steps(width, height, SIDE_STEP)
+    }
+
+    pub fn of_an_edit(width: u32, height: u32) -> Result<Size, String> {
+        Size::in_steps(width, height, EDIT_SIDE_STEP)
+    }
+
+    /// The size a photograph is sent at, which is its edit's unless another is asked.
+    pub fn of_photograph(width: u32, height: u32) -> Result<Size, String> {
+        let area = f64::from(width) * f64::from(height);
+        let scale = (EDIT_AREA / area).sqrt().min(1.0);
+        let step = f64::from(EDIT_SIDE_STEP);
+        let side = |pixels| (f64::from(pixels) * scale / step).round() as u32 * EDIT_SIDE_STEP;
+        Size::of_an_edit(side(width), side(height))
+    }
+
+    fn in_steps(width: u32, height: u32, step: u32) -> Result<Size, String> {
         let asked = format!("{width}x{height}");
         if width == 0 || height == 0 {
             return Err(format!(
@@ -35,10 +70,10 @@ impl Size {
                 "`{asked}` is larger than sd-server makes: each side at most {SIDE_LIMIT} pixels"
             ));
         }
-        if !width.is_multiple_of(SIDE_STEP) || !height.is_multiple_of(SIDE_STEP) {
+        if !width.is_multiple_of(step) || !height.is_multiple_of(step) {
             return Err(format!(
                 "`{asked}` is no size the image models make as asked: each side is a multiple of \
-                 {SIDE_STEP}"
+                 {step}"
             ));
         }
         Ok(Size { width, height })
@@ -49,19 +84,29 @@ impl FromStr for Size {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Size, String> {
-        let side = |part: &str| -> Option<u32> {
-            let digits_alone = part.bytes().all(|b| b.is_ascii_digit());
-            part.parse().ok().filter(|_| digits_alone)
-        };
-        let sides = text.split_once('x');
-        match sides.and_then(|(width, height)| Some((side(width)?, side(height)?))) {
-            Some((width, height)) => Size::new(width, height),
-            None => Err(format!(
+        let (width, height) = sides(text)?;
+        Size::new(width, height)
+    }
+}
+
+pub fn edit_size(text: &str) -> Result<Size, String> {
+    let (width, height) = sides(text)?;
+    Size::of_an_edit(width, height)
+}
+
+fn sides(text: &str) -> Result<(u32, u32), String> {
+    let side = |part: &str| -> Option<u32> {
+        let digits_alone = part.bytes().all(|b| b.is_ascii_digit());
+        part.parse().ok().filter(|_| digits_alone)
+    };
+    text.split_once('x')
+        .and_then(|(width, height)| Some((side(width)?, side(height)?)))
+        .ok_or_else(|| {
+            format!(
                 "`{text}` is no size: write `<W>x<H>`, such as `1024x1024`, each side a whole \
                  number of pixels"
-            )),
-        }
-    }
+            )
+        })
 }
 
 impl fmt::Display for Size {
@@ -76,24 +121,36 @@ pub struct Request {
     pub size: Size,
     pub seed: u32,
     pub steps: Option<u32>,
+    /// The PNG to edit; an image is made from the prompt alone without one.
+    pub photograph: Option<Vec<u8>>,
 }
 
-pub fn checked_prompt(text: &str) -> Result<&str> {
+impl Request {
+    pub fn task(&self) -> &'static Task {
+        match self.photograph {
+            Some(_) => &EDIT,
+            None => &GENERATION,
+        }
+    }
+}
+
+/// `what` is the word the command has for it, `prompt` or `instruction`.
+pub fn checked_prompt<'a>(text: &'a str, what: &str) -> Result<&'a str> {
     let prompt = text.trim();
     if prompt.is_empty() {
-        bail!("the prompt is empty: write the image's description into its file");
+        bail!("the {what} is empty: write into its file what the image is to show");
     }
     if prompt.len() > PROMPT_LIMIT {
         bail!(
-            "the prompt holds {} bytes, more than the {PROMPT_LIMIT} bytes ai-task sends",
+            "the {what} holds {} bytes, more than the {PROMPT_LIMIT} bytes ai-task sends",
             prompt.len()
         );
     }
     if prompt.to_ascii_lowercase().contains("sd_cpp_extra_args") {
         bail!(
-            "the prompt holds `<sd_cpp_extra_args>`, sd-server's own arguments, which set the \
+            "the {what} holds `<sd_cpp_extra_args>`, sd-server's own arguments, which set the \
              size without a bound and name files on the host: ai-task writes them itself, so \
-             remove the tag from the prompt"
+             remove the tag from it"
         );
     }
     Ok(prompt)
@@ -104,11 +161,15 @@ pub struct Made {
     pub prompt: String,
     pub seed: i64,
     pub files: Vec<String>,
+    pub size: Size,
+    /// The images its program read.
+    pub references: usize,
 }
 
 /// An image's answer names no model: its files stand for it.
-pub fn check_made(made: &Made, prompt: &str, seed: u32, cmd: &str) -> Result<()> {
-    if made.prompt != prompt {
+pub fn check_made(made: &Made, request: &Request, cmd: &str) -> Result<()> {
+    let seed = request.seed;
+    if made.prompt != request.prompt {
         bail!(
             "the image's answer ran another prompt than the one sent: ai-task keeps no image the \
              gateway made for another request"
@@ -120,6 +181,23 @@ pub fn check_made(made: &Made, prompt: &str, seed: u32, cmd: &str) -> Result<()>
              gateway made for another request",
             made.seed
         );
+    }
+    if request.photograph.is_some() {
+        if made.references != 1 {
+            bail!(
+                "the edit's answer read {} images where one photograph was sent: ai-task keeps no \
+                 edit made of anything else",
+                made.references
+            );
+        }
+        if made.size != request.size {
+            bail!(
+                "the edit's answer is of {} where {} was asked: ai-task keeps no edit of another \
+                 size",
+                made.size,
+                request.size
+            );
+        }
     }
     if made.files.is_empty() {
         bail!(
@@ -178,6 +256,11 @@ mod tests {
 
     const PROMPT: &str = "A red apple on a white plate, studio photograph";
 
+    const SIZE: Size = Size {
+        width: 256,
+        height: 256,
+    };
+
     fn made() -> Made {
         Made {
             prompt: PROMPT.to_owned(),
@@ -187,6 +270,32 @@ mod tests {
                 "<models>/image/flux-3-image-klein/Qwen3VL-4B-Instruct-F16.gguf".to_owned(),
                 "<models>/image/flux-3-image-klein/ae.safetensors".to_owned(),
             ],
+            size: SIZE,
+            references: 0,
+        }
+    }
+
+    fn edited() -> Made {
+        Made {
+            references: 1,
+            ..made()
+        }
+    }
+
+    fn edit() -> Request {
+        Request {
+            photograph: Some(b"\x89PNG".to_vec()),
+            ..request(PROMPT, 7)
+        }
+    }
+
+    fn request(prompt: &str, seed: u32) -> Request {
+        Request {
+            prompt: prompt.to_owned(),
+            size: SIZE,
+            seed,
+            steps: None,
+            photograph: None,
         }
     }
 
@@ -295,7 +404,7 @@ mod tests {
             "A red apple <SD_CPP_EXTRA_ARGS>",
             "sd_cpp_extra_args",
         ] {
-            let err = format!("{:#}", checked_prompt(text).unwrap_err());
+            let err = format!("{:#}", checked_prompt(text, "prompt").unwrap_err());
 
             assert!(err.contains("`<sd_cpp_extra_args>`"), "{text}: {err}");
         }
@@ -304,26 +413,29 @@ mod tests {
     #[test]
     fn a_prompt_at_its_bound_is_kept_and_one_byte_past_it_refused() {
         let at = "a".repeat(PROMPT_LIMIT);
-        assert_eq!(checked_prompt(&format!("\n{at}\n")).unwrap(), at);
+        assert_eq!(checked_prompt(&format!("\n{at}\n"), "prompt").unwrap(), at);
 
         let past = "é".repeat(PROMPT_LIMIT / 2) + "a";
-        let err = format!("{:#}", checked_prompt(&past).unwrap_err());
+        let err = format!("{:#}", checked_prompt(&past, "prompt").unwrap_err());
         assert!(err.contains("65536 bytes"), "{err}");
     }
 
     #[test]
     fn the_prompt_is_its_text_without_the_blank_space_around_it() {
         assert_eq!(
-            checked_prompt("\n  A red apple.\t\n\n").unwrap(),
+            checked_prompt("\n  A red apple.\t\n\n", "prompt").unwrap(),
             "A red apple."
         );
-        assert_eq!(checked_prompt("one\n\ntwo").unwrap(), "one\n\ntwo");
+        assert_eq!(
+            checked_prompt("one\n\ntwo", "prompt").unwrap(),
+            "one\n\ntwo"
+        );
     }
 
     #[test]
     fn an_empty_prompt_is_refused() {
         for text in ["", " \n\t\n"] {
-            let err = format!("{:#}", checked_prompt(text).unwrap_err());
+            let err = format!("{:#}", checked_prompt(text, "prompt").unwrap_err());
 
             assert!(err.contains("empty"), "{text:?}: {err}");
         }
@@ -331,14 +443,14 @@ mod tests {
 
     #[test]
     fn an_answer_that_ran_the_request_with_the_models_files_is_kept() {
-        assert!(check_made(&made(), PROMPT, 7, CMD).is_ok());
+        assert!(check_made(&made(), &request(PROMPT, 7), CMD).is_ok());
     }
 
     #[test]
     fn an_answer_that_ran_another_prompt_is_refused() {
         let err = format!(
             "{:#}",
-            check_made(&made(), "A green apple", 7, CMD).unwrap_err()
+            check_made(&made(), &request("A green apple", 7), CMD).unwrap_err()
         );
 
         assert!(err.contains("another prompt"), "{err}");
@@ -346,7 +458,10 @@ mod tests {
 
     #[test]
     fn an_answer_that_ran_another_seed_is_refused_with_both_named() {
-        let err = format!("{:#}", check_made(&made(), PROMPT, 8, CMD).unwrap_err());
+        let err = format!(
+            "{:#}",
+            check_made(&made(), &request(PROMPT, 8), CMD).unwrap_err()
+        );
 
         assert!(err.contains("seed 7"), "{err}");
         assert!(err.contains("seed 8"), "{err}");
@@ -362,7 +477,10 @@ mod tests {
             let mut made = made();
             made.files.push(file.to_owned());
 
-            let err = format!("{:#}", check_made(&made, PROMPT, 7, CMD).unwrap_err());
+            let err = format!(
+                "{:#}",
+                check_made(&made, &request(PROMPT, 7), CMD).unwrap_err()
+            );
 
             assert!(err.contains(&format!("`{file}`")), "{file}: {err}");
             assert!(err.contains("`/running`"), "{file}: {err}");
@@ -376,9 +494,102 @@ mod tests {
             ..made()
         };
 
-        let err = format!("{:#}", check_made(&made, PROMPT, 7, CMD).unwrap_err());
+        let err = format!(
+            "{:#}",
+            check_made(&made, &request(PROMPT, 7), CMD).unwrap_err()
+        );
 
         assert!(err.contains("names no file"), "{err}");
+    }
+
+    #[test]
+    fn a_request_with_a_photograph_is_an_edit_and_without_one_an_image() {
+        assert_eq!(edit().task(), &EDIT);
+        assert_eq!(request(PROMPT, 7).task(), &GENERATION);
+    }
+
+    #[test]
+    fn an_edit_that_read_its_photograph_at_the_size_asked_is_kept() {
+        assert!(check_made(&edited(), &edit(), CMD).is_ok());
+    }
+
+    #[test]
+    fn an_edit_that_read_no_photograph_or_another_beside_it_is_refused() {
+        for references in [0, 2] {
+            let made = Made {
+                references,
+                ..made()
+            };
+
+            let err = format!("{:#}", check_made(&made, &edit(), CMD).unwrap_err());
+
+            assert!(err.contains(&format!("read {references} images")), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_edit_of_another_size_than_the_one_asked_is_refused_with_both_named() {
+        let made = Made {
+            size: Size {
+                width: 256,
+                height: 272,
+            },
+            ..edited()
+        };
+
+        let err = format!("{:#}", check_made(&made, &edit(), CMD).unwrap_err());
+
+        assert!(err.contains("256x272"), "{err}");
+        assert!(err.contains("256x256"), "{err}");
+    }
+
+    #[test]
+    fn an_edits_size_has_sides_that_are_multiples_of_32_up_to_4096() {
+        assert_eq!(
+            edit_size("1920x1088"),
+            Ok(Size {
+                width: 1920,
+                height: 1088
+            })
+        );
+        assert!(Size::of_an_edit(32, 4096).is_ok());
+        for text in ["1008x1008", "1024x688"] {
+            let err = edit_size(text).unwrap_err();
+
+            assert!(err.contains(&format!("`{text}`")), "{text}: {err}");
+            assert!(err.ends_with("multiple of 32"), "{text}: {err}");
+        }
+        assert!(edit_size("4128x32").unwrap_err().contains("4096"));
+        assert!(edit_size("0x32").unwrap_err().contains("a pixel at least"));
+        assert!(edit_size("1024").unwrap_err().contains("`<W>x<H>`"));
+    }
+
+    #[test]
+    fn a_photograph_keeps_its_size_to_the_nearest_multiple_of_32_up_to_the_area_of_1920x1088() {
+        for (photograph, size) in [
+            ((1920, 1088), "1920x1088"),
+            ((1000, 750), "992x736"),
+            ((1008, 752), "1024x768"),
+            ((2048, 1153), "1920x1088"),
+            ((4592, 8160), "1088x1920"),
+            ((6000, 4000), "1760x1184"),
+            ((2100, 990), "2112x992"),
+            ((16, 16), "32x32"),
+        ] {
+            let sent = Size::of_photograph(photograph.0, photograph.1);
+
+            assert_eq!(sent.unwrap().to_string(), size, "{photograph:?}");
+        }
+    }
+
+    #[test]
+    fn a_photograph_too_thin_for_a_size_is_refused() {
+        for (width, height) in [(15, 400), (10_000, 200)] {
+            assert!(
+                Size::of_photograph(width, height).is_err(),
+                "{width}x{height}"
+            );
+        }
     }
 
     #[test]
