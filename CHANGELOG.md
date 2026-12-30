@@ -1,5 +1,19 @@
 # Changelog — ai-task
 
+## 0.3.0 — unreleased
+
+The edit of a photograph, on a model of the same machine.
+
+- `ai-task image edit --image <IMAGE> --instruction <FILE> --out <PNG>` changes a JPEG, a PNG or a WebP as an instruction
+  says, with `--model`, `--size`, `--seed`, `--priority` and `--force`. `--recipe` in place of `--instruction` makes an edit
+  of the same photograph again, and is refused on a photograph changed since.
+- The photograph is sent upright, in sRGB, without its EXIF nor its name, and to a model of this machine alone: one that a
+  peer of the gateway serves is refused. Without `--size`, an edit has the photograph's size, brought down to the area of
+  1920×1088 when it is larger.
+- An edit is kept only when the answer says it read the photograph and made the size asked: sd-server answers with an image
+  made from the instruction alone when it cannot read one.
+- `models.edit` sets the model of an edit in the configuration, and the record names its runs `edit`.
+
 ## 0.2.1 — 2026-12-29
 
 The first release published of 0.2: the build of 0.2.0 stopped on its own tests, and nothing of it was published. This one
